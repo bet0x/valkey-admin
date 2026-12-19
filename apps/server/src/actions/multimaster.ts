@@ -1,3 +1,4 @@
+import { lookup } from "node:dns/promises"
 import { GlideClusterClient, type GlideClient, type Routes } from "@valkey/valkey-glide"
 import {
   MULTIMASTER_CONFIG_NAMES,
@@ -56,12 +57,40 @@ const send = (client: Client, args: string[], route: Routes | undefined): Promis
     ? client.customCommand(args, route ? { route } : undefined)
     : (client as GlideClient).customCommand(args)
 
+/** The configs that give the announced address of a node: an alias of the node, not shown with the multi-master configs. */
+const ANNOUNCE_CONFIGS = ["replica-announce-ip", "replica-announce-port"] as const
+
+type Resolve = (host: string) => Promise<string[]>
+
+const resolveHost: Resolve = async (host) => (await lookup(host, { all: true })).map(({ address }) => address)
+
+/**
+ * The other `host:port` forms of a node: the IPs of its host, and its
+ * announced address. The peers of a node name it in INFO by the address that
+ * they connect to (often an IP), which can differ from the host of the
+ * connection. A host that does not resolve gives no IP.
+ */
+export const aliasesOf = async (
+  target: Pick<Target, "host" | "port">,
+  configs: Record<string, string> | undefined,
+  resolve: Resolve = resolveHost,
+): Promise<string[]> => {
+  const ips = await resolve(target.host).catch(() => [])
+  const announcedIp = configs?.["replica-announce-ip"]
+  const announcedPort = Number(configs?.["replica-announce-port"]) || target.port
+  const forms = [...ips.map((ip) => `${ip}:${target.port}`), ...(announcedIp ? [`${announcedIp}:${announcedPort}`] : [])]
+  const own = `${target.host}:${target.port}`
+  return [...new Set(forms)].filter((form) => form !== own)
+}
+
 /**
  * The multi-master state of one node: `INFO replication multimaster`, then,
- * on a multi-master node only, `CONFIG GET` of the multi-master configs. A
- * failed `CONFIG GET` (an ACL that denies it) keeps the INFO data.
+ * on a multi-master node or a read replica of one only, `CONFIG GET` of the
+ * multi-master configs and of the announced address. A failed `CONFIG GET`
+ * (an ACL that denies it) keeps the INFO data. `aliases` lists the other
+ * address forms of the node, so the mesh can match it with what its peers report.
  */
-export const readNode = async (client: Client, target: Target): Promise<MultimasterNodeReport> => {
+export const readNode = async (client: Client, target: Target, resolve: Resolve = resolveHost): Promise<MultimasterNodeReport> => {
   const base = { nodeId: target.nodeId, address: `${target.host}:${target.port}` }
   let info: unknown
   try {
@@ -72,10 +101,11 @@ export const readNode = async (client: Client, target: Target): Promise<Multimas
   const multimaster = parseMultimasterInfo(typeof info === "string" ? info : String(info ?? ""))
   if (!multimaster) return { ...base, multimaster: null }
   try {
-    const configs = configReplyToMap(await send(client, ["CONFIG", "GET", ...MULTIMASTER_CONFIG_NAMES], target.route))
-    return { ...base, multimaster, configs }
+    const all = configReplyToMap(await send(client, ["CONFIG", "GET", ...MULTIMASTER_CONFIG_NAMES, ...ANNOUNCE_CONFIGS], target.route))
+    const configs = Object.fromEntries(Object.entries(all).filter(([name]) => MULTIMASTER_CONFIG_NAMES.includes(name)))
+    return { ...base, aliases: await aliasesOf(target, all, resolve), multimaster, configs }
   } catch (error) {
-    return { ...base, multimaster, configs: null, configError: errorText(error) }
+    return { ...base, aliases: await aliasesOf(target, undefined, resolve), multimaster, configs: null, configError: errorText(error) }
   }
 }
 

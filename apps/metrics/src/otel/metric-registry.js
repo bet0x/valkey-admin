@@ -171,8 +171,8 @@ export const multimasterObservations = (node) => {
     const value = metric.value(node)
     if (Number.isFinite(value)) points.push({ name: metric.name, value, attributes: NO_ATTRIBUTES })
   }
-  // A plain replica of a multi-master node (`mm_status:disabled`) has no ACK on its link: its pending frames mean nothing.
-  const linkMetrics = node.status === "disabled"
+  // A plain replica of a multi-master node (kind replica) has no ACK on its link: its pending frames mean nothing.
+  const linkMetrics = node.kind === "replica"
     ? MULTIMASTER_LINK_METRICS.filter((m) => m.name !== "valkey.multimaster.link.pending_frames")
     : MULTIMASTER_LINK_METRICS
   for (const link of node.links ?? []) {

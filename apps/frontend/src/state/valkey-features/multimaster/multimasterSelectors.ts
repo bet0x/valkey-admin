@@ -2,7 +2,8 @@ import { createSelector } from "@reduxjs/toolkit"
 import { CONNECTED, VALKEY } from "@common/src/constants.ts"
 import {
   buildMeshes, digestAgreement, meshAlerts, multimasterAlerts, statusSeverity, worstSeverity,
-  type DigestAgreement, type Mesh, type MeshReport, type MultimasterAlert, type MultimasterNodeReport, type MultimasterSeverity
+  type DigestAgreement, type Mesh, type MeshMember, type MeshReport, type MultimasterAlert, type MultimasterNodeKind,
+  type MultimasterNodeReport, type MultimasterSeverity
 } from "@common/src/multimaster.ts"
 import type { MultimasterConnectionEntry, MultimasterHistoryEntry, MultimasterState } from "./multimasterSlice"
 import type { ValkeyConnectionsState } from "@/state/valkey-features/connection/connectionSlice"
@@ -18,14 +19,28 @@ export interface ConnectionReport extends MeshReport {
   nodeId: string
 }
 
-/** The mesh of a connection: every multi-master node that the open connections read and that is linked to it. */
+/**
+ * The mesh of a connection: every multi-master node that the open connections
+ * read and that is linked to it, with the read replicas of its members. For a
+ * connection to a read replica, the mesh of its primary.
+ */
 export interface MeshView {
+  /** `replica`: the connection reads a plain read replica of a member. */
+  self: MultimasterNodeKind
   mesh: Mesh
-  /** The reports of the mesh: the nodes of this connection first, one report for each address. */
+  /** The members of the mesh (no read replicas). */
+  members: MeshMember[]
+  /** The read replicas of the members. */
+  replicas: MeshMember[]
+  /** For a read replica: the replica itself and its primary (a member, with or without a report). */
+  replica?: { member: MeshMember; primary?: MeshMember }
+  /** The reports of the mesh: the nodes of this connection first, one report for each node. Members and read replicas. */
   reports: ConnectionReport[]
+  /** The reports of the members only. */
+  memberReports: ConnectionReport[]
   alerts: MultimasterAlert[]
   severity: MultimasterSeverity
-  /** The `mm_status` of the worst node. */
+  /** The `mm_status` of the worst member (of the read replica itself when no member reports). */
   status: string
   digest: DigestAgreement
   /** The oldest read of the reports, epoch ms. */
@@ -58,13 +73,14 @@ export const reportsOf = (connectionId: string, entry: MultimasterConnectionEntr
       connectionId,
       nodeId: report.nodeId,
       address: report.address,
+      ...(report.aliases && { aliases: report.aliases }),
       node: report.multimaster,
       configs: report.configs ?? null,
       ...(entry?.trends?.[report.nodeId] && { trend: entry.trends[report.nodeId] }),
     }]
     : []))
 
-/** A connection whose last read found a multi-master node (also a plain replica of one, `mm_status:disabled`). */
+/** A connection whose last read found a member of a mesh or a read replica of a member. */
 export const isMultimasterEntry = (entry: MultimasterConnectionEntry | undefined): boolean =>
   (entry?.payload?.nodes ?? []).some((report) => Boolean(report.multimaster))
 
@@ -74,9 +90,13 @@ export const selectIsMultimaster = (connectionId: string | undefined) => (state:
   && connectionsState(state)[connectionId]?.status === CONNECTED
   && isMultimasterEntry(connectionEntries(state)[connectionId])
 
+/** The node of a report: its origin id, else its address. */
+const nodeKeyOf = (report: MeshReport) => report.node.originId ?? `addr:${report.address}`
+
 /**
  * The reports of every open connection, the reports of `connectionId` first.
- * Two connections to one node (for example two databases) give one report.
+ * Two connections to one node (two databases, or two host names of the node)
+ * give one report: the node is its origin id.
  */
 const openReports = (entries: Record<string, MultimasterConnectionEntry>, connections: ValkeyConnectionsState, connectionId: string) => {
   const ids = [connectionId, ...Object.keys(entries).filter((id) => id !== connectionId)]
@@ -84,8 +104,19 @@ const openReports = (entries: Record<string, MultimasterConnectionEntry>, connec
   return ids
     .filter((id) => connections[id]?.status === CONNECTED)
     .flatMap((id) => reportsOf(id, entries[id]))
-    .filter((report) => (seen.has(report.address) ? false : (seen.add(report.address), true)))
+    .filter((report) => (seen.has(nodeKeyOf(report)) ? false : (seen.add(nodeKeyOf(report)), true)))
 }
+
+/** The kind of the nodes of a connection: `replica` when each node it reads is a read replica. */
+export const kindOfEntry = (connectionId: string, entry: MultimasterConnectionEntry | undefined): MultimasterNodeKind | undefined => {
+  const reports = reportsOf(connectionId, entry)
+  if (reports.length === 0) return undefined
+  return reports.every((r) => r.node.kind === "replica") ? "replica" : "member"
+}
+
+/** The kind of the nodes of an open connection, undefined when it is not multi-master. */
+export const selectMultimasterKind = (connectionId: string | undefined) => (state: StateWithMultimaster): MultimasterNodeKind | undefined =>
+  (selectIsMultimaster(connectionId)(state) ? kindOfEntry(connectionId!, connectionEntries(state)[connectionId!]) : undefined)
 
 const mergeMeshes = (meshes: Mesh[]): Mesh => ({
   members: meshes.flatMap((m) => m.members),
@@ -103,23 +134,34 @@ export const meshViewOf = (
   const own = reportsOf(connectionId, entries[connectionId])
   if (own.length === 0) return undefined
   const all = openReports(entries, connections, connectionId)
-  const ownAddresses = new Set(own.map((r) => r.address))
-  const ownKeys = new Set(all.filter((r) => ownAddresses.has(r.address)).map((r) => r.key))
+  const ownNodes = new Set(own.map(nodeKeyOf))
+  const ownKeys = new Set(all.filter((r) => ownNodes.has(nodeKeyOf(r))).map((r) => r.key))
   const mesh = mergeMeshes(buildMeshes(all).filter((m) => m.reportKeys.some((key) => ownKeys.has(key))))
   const inMesh = new Set(mesh.reportKeys)
   const reports = all.filter((r) => inMesh.has(r.key))
+  const memberReports = reports.filter((r) => r.node.kind === "member")
+  const self: MultimasterNodeKind = own.every((r) => r.node.kind === "replica") ? "replica" : "member"
+  const ownReplica = self === "replica" ? mesh.members.find((m) => m.reportKey !== undefined && ownKeys.has(m.reportKey)) : undefined
   const alerts = [
     ...reports.flatMap((r) => multimasterAlerts(r.node, r.configs, r.address, r.trend)),
     ...meshAlerts(reports),
   ].sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity])
-  const worst = reports.reduce((w, r) => (SEVERITY_RANK[statusSeverity(r.node.status)] > SEVERITY_RANK[statusSeverity(w.node.status)] ? r : w))
+  const ranked = memberReports.length > 0 ? memberReports : reports
+  const worst = ranked.reduce((w, r) => (SEVERITY_RANK[statusSeverity(r.node.status)] > SEVERITY_RANK[statusSeverity(w.node.status)] ? r : w))
   const reportConnections = new Set(reports.map((r) => r.connectionId))
   const fetched = [...reportConnections].map((id) => entries[id]?.payload?.fetchedAt).filter((t): t is number => t !== undefined)
   return {
+    self,
     mesh,
+    members: mesh.members.filter((m) => m.kind === "member"),
+    replicas: mesh.members.filter((m) => m.kind === "replica"),
+    ...(ownReplica && {
+      replica: { member: ownReplica, primary: mesh.members.find((m) => m.id === ownReplica.primaryId) },
+    }),
     reports,
+    memberReports,
     alerts,
-    severity: worstSeverity([...alerts.map((a) => a.severity), ...reports.map((r) => statusSeverity(r.node.status))]),
+    severity: worstSeverity([...alerts.map((a) => a.severity), ...memberReports.map((r) => statusSeverity(r.node.status))]),
     status: worst.node.status,
     digest: digestAgreement(reports),
     ...(fetched.length > 0 && { fetchedAt: Math.min(...fetched) }),

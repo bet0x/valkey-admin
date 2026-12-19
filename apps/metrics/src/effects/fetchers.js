@@ -230,11 +230,12 @@ export const makeNodeFetcher = (client, {
       return [commandLogRow(epic, type, entries)]
     })])),
 
-    // `INFO multimaster` of each node. A node without multi-master (a plain Valkey) is skipped, not failed.
+    // `INFO replication multimaster` of each node (the role and the primary tell a read replica of a member).
+    // A node without multi-master (a plain Valkey, or a disabled node with no multi-master primary) is skipped, not failed.
     [MULTIMASTER]: async () => {
       const list = targets()
       if (list.length === 0) return []
-      const replies = await pollInfo(client, list, [MULTIMASTER])
+      const replies = await pollInfo(client, list, ["replication", MULTIMASTER])
       const ts = Date.now()
       return list.flatMap((target) => {
         const reply = replies.get(`${target.host}:${target.port}`)

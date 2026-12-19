@@ -9,7 +9,9 @@ import {
   buildMeshes,
   digestAgreement,
   infoFields,
+  isMultimasterInfo,
   meshAlerts,
+  multimasterKindOf,
   multimasterHistoryValues,
   multimasterAlerts,
   multimasterFromFields,
@@ -34,6 +36,17 @@ const node = (name: string): MultimasterNode => {
 }
 const report = (name: string, address: string, configs?: Record<string, string>): MeshReport =>
   ({ key: address, address, node: node(name), configs })
+
+// Real replies of the compose demo: mm1 mm2 mm3 (10.79.20.11-13), plain Valkey 9 (.14) and a plain replica of mm1 (.15).
+// Valkey Admin connects to them as `<name>:6379`; the peers name each other by IP.
+const DEMO_IP: Record<string, string> = {
+  mm1: "10.79.20.11", mm2: "10.79.20.12", mm3: "10.79.20.13", plain: "10.79.20.14", replica: "10.79.20.15",
+}
+const demo = (name: string, { aliases = true } = {}): MeshReport => ({
+  key: name, address: `${name}:6379`, node: node(`demo-${name}`), ...(aliases && { aliases: [`${DEMO_IP[name]}:6379`] }),
+})
+const MM1_ORIGIN = "11664d92d6606e83b23ebebe22a3d862acec822d"
+const REPLICA_ORIGIN = "b9a2ab5b7f0a7ea75e102b725bf109a493f6de70"
 
 describe("parseMultimasterInfo", () => {
   it("returns undefined for a plain Valkey", () => {
@@ -167,6 +180,7 @@ describe("parseMultimasterInfo", () => {
 
   it("reads a plain replica of a multi-master node", () => {
     const n = node("plain-replica-7895")
+    assert.strictEqual(n.kind, "replica")
     assert.strictEqual(n.status, "disabled")
     assert.strictEqual(n.severity, "info")
     assert.strictEqual(n.activeReplica, false)
@@ -206,6 +220,44 @@ describe("parseMultimasterInfo", () => {
     assert.strictEqual(statusSeverity("future_state"), "warning")
     assert.strictEqual(worstSeverity(["ok", "info", "critical", "warning"]), "critical")
     assert.strictEqual(worstSeverity([]), "ok")
+  })
+})
+
+describe("multimasterKindOf", () => {
+  it("classifies the members of the demo mesh", () => {
+    for (const name of ["mm1", "mm2", "mm3"]) assert.strictEqual(node(`demo-${name}`).kind, "member", name)
+  })
+
+  it("classifies a plain replica of a member as a read replica, with its primary", () => {
+    for (const name of ["demo-replica", "replica-of-mm-7895"]) {
+      const n = node(name)
+      assert.strictEqual(n.kind, "replica", name)
+      assert.strictEqual(n.status, "disabled")
+      assert.strictEqual(n.role, "slave")
+      assert.strictEqual(n.primary?.up, true)
+      assert.strictEqual(n.primary?.syncInProgress, false)
+      assert.strictEqual(pendingFramesOf(n), undefined)
+    }
+    const replica = node("demo-replica")
+    assert.strictEqual(replica.primary?.address, "10.79.20.11:6379")
+    assert.strictEqual(replica.primary?.replicaOffset, 8955652)
+    assert.strictEqual(replica.originId, REPLICA_ORIGIN)
+  })
+
+  it("treats a node with mm_status:disabled and no multi-master primary as a plain Valkey", () => {
+    const fields = infoFields(fixture("detached-7895"))
+    assert.strictEqual(fields.mm_status, "disabled")
+    assert.strictEqual(fields.role, "master")
+    assert.strictEqual(multimasterKindOf(fields), undefined)
+    assert.strictEqual(isMultimasterInfo(fields), false)
+    assert.strictEqual(parseMultimasterInfo(fixture("detached-7895")), undefined)
+    assert.strictEqual(multimasterKindOf({ mm_status: "disabled", role: "slave", master_host: "h", master_port: "1", mm_rules: "0" }), undefined)
+  })
+
+  it("treats plain Valkey and a former replica of a member that synced from plain Valkey as plain", () => {
+    for (const name of ["demo-plain", "replica-of-plain-7895", "plain-valkey-9.2.2"]) {
+      assert.strictEqual(parseMultimasterInfo(fixture(name)), undefined, name)
+    }
   })
 })
 
@@ -278,8 +330,14 @@ describe("multimasterAlerts", () => {
     assert.deepStrictEqual(codes({ ...n, status: "queue_full" }), ["critical:queue_full"])
   })
 
-  it("reports a plain replica of a multi-master node as info", () => {
-    assert.deepStrictEqual(codes(node("plain-replica-7895")), ["info:replica_of_mm"])
+  it("gives a read replica no alert while its link to the primary is up, and a warning when it is down", () => {
+    const replica = node("demo-replica")
+    assert.deepStrictEqual(codes(replica), [])
+    const down = { ...replica, primary: { ...replica.primary!, up: false, linkStatus: "down", lastIoSeconds: 12 } }
+    const alerts = multimasterAlerts(down, null, "replica:6379")
+    assert.deepStrictEqual(alerts.map((a) => `${a.severity}:${a.code}`), ["warning:primary_link_down"])
+    assert.match(alerts[0].message, /primary 10\.79\.20\.11:6379 is down \(last I\/O 12 s ago\)/)
+    assert.strictEqual(alerts[0].peer, "10.79.20.11:6379")
   })
 
   it("reports a sync on a link that is up, and older peers", () => {
@@ -376,6 +434,69 @@ describe("buildMeshes", () => {
     assert.strictEqual(meshes[0].members.length, 3)
     assert.strictEqual(meshes[0].edges.length, 6)
     assert.strictEqual(meshes[0].reportKeys.length, 3)
+  })
+
+  it("shows the 3 members and the replica under mm1 from any member and from the replica (demo, all 5 connections)", () => {
+    const all = ["mm1", "mm2", "mm3", "plain", "replica"].flatMap((name) => (name === "plain" ? [] : [demo(name)]))
+    assert.strictEqual(parseMultimasterInfo(fixture("demo-plain")), undefined)
+    const meshes = buildMeshes(all)
+    assert.strictEqual(meshes.length, 1)
+    const [mesh] = meshes
+    const memberAddresses = mesh.members.filter((m) => m.kind === "member").map((m) => m.address).sort()
+    assert.deepStrictEqual(memberAddresses, ["mm1:6379", "mm2:6379", "mm3:6379"])
+    assert.ok(mesh.members.filter((m) => m.kind === "member").every((m) => m.reportKey))
+    const replicas = mesh.members.filter((m) => m.kind === "replica")
+    assert.deepStrictEqual(
+      replicas.map((m) => [m.id, m.address, m.primaryId, m.reportKey]),
+      [[REPLICA_ORIGIN, "replica:6379", MM1_ORIGIN, "replica"]],
+    )
+    assert.strictEqual(mesh.edges.length, 6)
+    const names = new Map(mesh.members.map((m) => [m.id, m.address]))
+    assert.ok(mesh.edges.every((e) => names.get(e.to)?.endsWith(":6379") && !names.get(e.to)?.startsWith("10.")))
+    assert.deepStrictEqual(mesh.reportKeys.sort(), ["mm1", "mm2", "mm3", "replica"])
+  })
+
+  it("finds the replica from the slave line of its primary, with no replica connection", () => {
+    const [mesh] = buildMeshes([demo("mm2")])
+    const replica = mesh.members.find((m) => m.kind === "replica")!
+    assert.strictEqual(replica, undefined, "mm2 has no read replica: its slave line is the peer mm3")
+    const [fromMm1] = buildMeshes([demo("mm1")])
+    const read = fromMm1.members.filter((m) => m.kind === "replica")
+    assert.deepStrictEqual(
+      read.map((m) => [m.id, m.address, m.primaryId, m.reportKey]),
+      [[REPLICA_ORIGIN, "10.79.20.15:6379", MM1_ORIGIN, undefined]],
+    )
+    assert.strictEqual(fromMm1.members.filter((m) => m.kind === "member").length, 3)
+  })
+
+  it("matches the members by address form when the links name no origin", () => {
+    const strip = (r: MeshReport): MeshReport =>
+      ({ ...r, node: { ...r.node, links: r.node.links.map((link) => ({ ...link, origin: undefined })) } })
+    const [mesh, ...rest] = buildMeshes(["mm1", "mm2", "mm3"].map((n) => strip(demo(n))))
+    assert.strictEqual(rest.length, 0)
+    const memberAddresses = mesh.members.filter((m) => m.kind === "member").map((m) => m.address).sort()
+    assert.deepStrictEqual(memberAddresses, ["mm1:6379", "mm2:6379", "mm3:6379"])
+    assert.ok(mesh.members.find((m) => m.address === "mm2:6379")!.addresses.includes("10.79.20.12:6379"))
+  })
+
+  it("puts a replica whose primary has no connection under its primary address", () => {
+    const [mesh, ...rest] = buildMeshes([demo("replica")])
+    assert.strictEqual(rest.length, 0)
+    const primary = mesh.members.find((m) => m.kind === "member")!
+    assert.deepStrictEqual([primary.id, primary.address, primary.reportKey], ["addr:10.79.20.11:6379", "10.79.20.11:6379", undefined])
+    assert.strictEqual(mesh.members.find((m) => m.kind === "replica")!.primaryId, primary.id)
+    const [withMm1] = buildMeshes([demo("replica"), demo("mm1")])
+    assert.strictEqual(withMm1.members.find((m) => m.kind === "replica")!.primaryId, MM1_ORIGIN)
+    assert.ok(!withMm1.members.some((m) => m.id.startsWith("addr:")))
+  })
+
+  it("leaves the read replica out of the digest groups and the config comparison", () => {
+    const configs = (active: string) => ({ "active-replica": active, "multi-master": active })
+    const reports = [
+      { ...demo("mm1"), configs: configs("yes") }, { ...demo("mm2"), configs: configs("yes") }, { ...demo("replica"), configs: configs("no") },
+    ]
+    assert.deepStrictEqual(meshAlerts(reports), [])
+    assert.ok(digestAgreement(reports).groups.every((g) => !g.addresses.includes("replica:6379")))
   })
 
   it("keeps unrelated nodes in separate meshes", () => {

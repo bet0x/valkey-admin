@@ -6,7 +6,8 @@ import { Button } from "../ui/button"
 import { MeshGraph, MeshLegend } from "./mesh-graph"
 import { DataTable, SeverityBadge, StatusBadge, Td, Th, Tr } from "./mm-ui"
 import {
-  GRAPH_MAX_MEMBERS, fmtMs, fmtNumber, fmtSeconds, fmtUsAsMs, linkRows, linkTone, shortOrigin, topologySummary
+  GRAPH_MAX_MEMBERS, displayAddresses, fmtMs, fmtNumber, fmtSeconds, fmtUsAsMs, linkRows, linkTone, readReplicaRows, shortOrigin,
+  topologySummary
 } from "./mm-model"
 import type { MeshView } from "@/state/valkey-features/multimaster/multimasterSelectors"
 
@@ -47,14 +48,11 @@ interface TopologyTabProps {
 
 export function TopologyTab({ view, ownKeys, memberErrors, onConnect }: TopologyTabProps) {
   const summary = topologySummary(view)
-  const peerOrigins = new Set(view.mesh.members.map((m) => m.originId).filter(Boolean))
-  const replicas = view.reports.flatMap((r) => r.node.replicas
-    .filter((replica) => !replica.uuid || !peerOrigins.has(replica.uuid))
-    .map((replica) => ({ node: r.address, replica })))
-  const peerClusters = view.reports.flatMap((r) => (r.node.cluster?.peerClusters ?? [])
+  const replicas = readReplicaRows(view)
+  const peerClusters = view.memberReports.flatMap((r) => (r.node.cluster?.peerClusters ?? [])
     .map((peer) => ({ node: r.address, merge: r.node.cluster?.merge, peer })))
-  const rows = linkRows(view.reports)
-  const large = view.mesh.members.length > GRAPH_MAX_MEMBERS
+  const rows = linkRows(view.memberReports, displayAddresses(view.mesh))
+  const large = view.members.length > GRAPH_MAX_MEMBERS
   const [showGraph, setShowGraph] = useState(!large)
 
   const linksTable = (
@@ -77,12 +75,14 @@ export function TopologyTab({ view, ownKeys, memberErrors, onConnect }: Topology
       >
         {rows.length === 0 ? (
           <Tr><Td className="text-center text-muted-foreground" colSpan={12}>No peer link</Td></Tr>
-        ) : rows.map(({ from, link, pendingCap, plainReplica }) => {
+        ) : rows.map(({ from, to, link, pendingCap, plainReplica }) => {
           const tone = linkTone(link)
           return (
             <Tr key={`${from}-${link.index}`} severity={tone === "down" ? "critical" : undefined}>
               <Td className="font-mono">{from}</Td>
-              <Td className="font-mono">{link.address}</Td>
+              <Td className="font-mono">
+                <span title={to === link.address ? undefined : `${link.address} in INFO of ${from}`}>{to}</span>
+              </Td>
               <Td><SeverityBadge severity={link.up ? "ok" : "critical"}>{link.state}</SeverityBadge></Td>
               <Td>{link.primaryStream ? "primary stream" : "forward"}</Td>
               <Td className="text-right tabular-nums">{fmtMs(link.replayLagMs)}</Td>
@@ -116,6 +116,7 @@ export function TopologyTab({ view, ownKeys, memberErrors, onConnect }: Topology
         <h3 className="font-semibold">Mesh</h3>
         <span className="flex items-center gap-3 text-xs text-muted-foreground">
           {summary.members} {summary.members === 1 ? "node" : "nodes"}, {summary.links} {summary.links === 1 ? "link" : "links"}
+          {summary.replicas > 0 && `, ${summary.replicas} read ${summary.replicas === 1 ? "replica" : "replicas"}`}
           {large && (
             <Button onClick={() => setShowGraph(!showGraph)} size="sm" variant="outline">
               {showGraph ? "Hide graph" : "Show graph"}
@@ -174,16 +175,30 @@ export function TopologyTab({ view, ownKeys, memberErrors, onConnect }: Topology
         <div>
           <SectionHeader>Read replicas</SectionHeader>
           <DataTable
-            head={<><Th>Node</Th><Th>Replica</Th><Th>State</Th><Th className="text-right">Lag</Th><Th>Replica origin</Th></>}
+            head={<>
+              <Th>Primary</Th><Th>Replica</Th><Th>Connection</Th>
+              <Th tooltip="The slave<n> line of the primary: online when the replica follows the stream.">State</Th>
+              <Th className="text-right" tooltip="lag of the slave<n> line: seconds since the last ACK of the replica.">Lag</Th>
+              <Th className="text-right" tooltip="master_repl_offset of the primary minus the offset of its slave<n> line.">Offset lag</Th>
+              <Th>Replica origin</Th>
+            </>}
             label="Read replicas"
           >
-            {replicas.map(({ node, replica }) => (
-              <Tr key={`${node}-${replica.index}`}>
-                <Td className="font-mono">{node}</Td>
-                <Td className="font-mono">{replica.address}</Td>
-                <Td><SeverityBadge severity={replica.state === "online" ? "ok" : "warning"}>{replica.state}</SeverityBadge></Td>
-                <Td className="text-right tabular-nums">{fmtSeconds(replica.lagSeconds)}</Td>
-                <Td className="font-mono">{shortOrigin(replica.uuid)}</Td>
+            {replicas.map(({ primary, member, line, offsetLag }) => (
+              <Tr key={member.id}>
+                <Td className="font-mono">{primary}</Td>
+                <Td className="font-mono">{member.address ?? "—"}</Td>
+                <Td>
+                  {member.reportKey
+                    ? (ownKeys.has(member.reportKey) ? "this connection" : "connected")
+                    : <span className="text-muted-foreground">not connected</span>}
+                </Td>
+                <Td>
+                  {line ? <SeverityBadge severity={line.state === "online" ? "ok" : "warning"}>{line.state}</SeverityBadge> : "—"}
+                </Td>
+                <Td className="text-right tabular-nums">{fmtSeconds(line?.lagSeconds)}</Td>
+                <Td className="text-right tabular-nums">{offsetLag === undefined ? "—" : `${fmtNumber(offsetLag)} B`}</Td>
+                <Td className="font-mono">{shortOrigin(member.originId)}</Td>
               </Tr>
             ))}
           </DataTable>

@@ -26,7 +26,7 @@ The top of the dashboard displays four summary cards for the connected node:
 - **Operations**: Total commands processed
 - **Hit Ratio**: Cache hit rate (keyspace hits vs misses)
 
-On a [multi-master](/features/multimaster/) node, a second row shows **Multi-Master** (the `mm_status` of the node; click it to open the Multi-Master page), **Peers connected** (`connected / configured`), **Pending frames** (frames sent to peers that wait for an ACK) and **Max apply lag** (the largest `replay_lag_ms` of its peer links). When the node raises a multi-master warning or critical alert, a banner links to the Multi-Master page. A plain Valkey shows neither.
+On a [multi-master](/features/multimaster/) node, a second row shows **Multi-Master** (the `mm_status` of the node; click it to open the Multi-Master page), **Peers connected** (`connected / configured`), **Pending frames** (frames sent to peers that wait for an ACK) and **Max apply lag** (the largest `replay_lag_ms` of its peer links). On a read replica of a multi-master node, the row shows **Multi-Master** (`replica`), **Primary**, **Primary link** (`master_link_status`) and **Last I/O**. When the node raises a multi-master warning or critical alert, a banner links to the Multi-Master page. A plain Valkey shows neither.
 
 ### Metric Groups
 

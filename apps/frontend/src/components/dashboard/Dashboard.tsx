@@ -20,8 +20,8 @@ import RouteContainer from "../ui/route-container"
 import { DashboardSkeleton } from "./dashboard-skeleton"
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert"
 import { CollectorAccessNotice } from "../ui/collector-access-notice"
-import { StatusBadge } from "../multimaster/mm-ui"
-import { fmtMs, fmtNumber } from "../multimaster/mm-model"
+import { SeverityBadge, StatusBadge } from "../multimaster/mm-ui"
+import { fmtMs, fmtNumber, fmtSeconds } from "../multimaster/mm-model"
 import { selectData, selectMetricsStarting, selectError } from "@/state/valkey-features/info/infoSelectors.ts"
 import { useAppDispatch } from "@/hooks/hooks"
 import { updateData } from "@/state/valkey-features/info/infoSlice"
@@ -130,7 +130,7 @@ export function Dashboard() {
   const multimasterPath = clusterId ? `/${clusterId}/${id}/multimaster` : `/${id}/multimaster`
   const multimasterMetrics = multimaster
     ? Object.fromEntries(MULTIMASTER_DASHBOARD_FIELDS
-      .filter((field) => !(field === "mm_pending_frames" && multimaster.status === "disabled"))
+      .filter((field) => !(field === "mm_pending_frames" && multimaster.kind === "replica"))
       .map((field) => [field, multimaster.metrics[field] ?? null]))
     : undefined
 
@@ -200,7 +200,40 @@ export function Dashboard() {
               />
             </div>
           </TooltipProvider>
-          {multimaster && (
+          {multimaster?.kind === "replica" && (
+            <TooltipProvider>
+              <div className="flex mb-4 gap-4" data-testid="multimaster-row">
+                <StatCard
+                  className="flex-1"
+                  label="Multi-Master"
+                  tooltip={<TooltipIcon description="A plain read replica of a multi-master node (mm_status:disabled, mm_rules:1)." size={14} />}
+                  value={(
+                    <Link aria-label="Open the Multi-Master page" to={multimasterPath}>
+                      <SeverityBadge className="text-sm" severity="info">replica</SeverityBadge>
+                    </Link>
+                  )}
+                />
+                <StatCard
+                  className="flex-1"
+                  label="Primary"
+                  value={<span className="font-mono text-base">{multimaster.primary?.address ?? "—"}</span>}
+                />
+                <StatCard
+                  className="flex-1"
+                  label="Primary link"
+                  tooltip={<TooltipIcon description="master_link_status of this replica." size={14} />}
+                  value={multimaster.primary?.linkStatus ?? "—"}
+                />
+                <StatCard
+                  className="flex-1"
+                  label="Last I/O"
+                  tooltip={<TooltipIcon description="master_last_io_seconds_ago: seconds since the last I/O with the primary." size={14} />}
+                  value={fmtSeconds(multimaster.primary?.lastIoSeconds)}
+                />
+              </div>
+            </TooltipProvider>
+          )}
+          {multimaster?.kind === "member" && (
             <TooltipProvider>
               <div className="flex mb-4 gap-4" data-testid="multimaster-row">
                 <StatCard

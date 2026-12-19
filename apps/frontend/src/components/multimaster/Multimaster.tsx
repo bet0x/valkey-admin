@@ -13,6 +13,7 @@ import { Alert, AlertDescription, AlertTitle } from "../ui/alert"
 import { TopologyTab } from "./topology-tab"
 import { HealthTab } from "./health-tab"
 import { ConfigTab } from "./config-tab"
+import { ReplicaHealth, ReplicaTopology } from "./replica-view"
 import { useConnectPeer } from "./use-connect-peer"
 import type { RootState } from "@/store"
 import { useAppDispatch } from "@/hooks/hooks"
@@ -32,7 +33,11 @@ const TABS: { id: Tab; label: string }[] = [
 
 const timeText = (ms: number | undefined) => (ms === undefined ? "—" : new Date(ms).toLocaleTimeString())
 
-/** The Multi-Master page: the mesh of the current connection, its health and its configs. */
+/**
+ * The Multi-Master page: the mesh of the current connection, its health and
+ * its configs. For a read replica of a member: its primary, the mesh of the
+ * primary with the replica under it, and the health of the replica.
+ */
 export function Multimaster() {
   const { id, clusterId } = useParams()
   const connectionId = id!
@@ -66,11 +71,21 @@ export function Multimaster() {
   })), [view, entry, connectionId])
 
   const name = details?.alias || `${details?.host}:${details?.port}`
+  const ownReplica = view?.self === "replica" ? view.reports.find((r) => ownKeys.has(r.key)) : undefined
+  const primaryName = view?.replica?.primary?.address ?? ownReplica?.node.primary?.address
   const header = (
     <AppHeader
       description={
         <>
-          Mesh of <span className="font-semibold text-primary">{name}</span> · read through the open connections · updated{" "}
+          {ownReplica ? (
+            <>
+              <span className="font-semibold text-primary">{name}</span> is a read replica of{" "}
+              <span className="font-mono">{primaryName ?? "an unknown primary"}</span>
+            </>
+          ) : (
+            <>Mesh of <span className="font-semibold text-primary">{name}</span></>
+          )}{" "}
+          · read through the open connections · updated{" "}
           {timeText(view?.fetchedAt ?? entry?.payload?.fetchedAt)}
         </>
       }
@@ -114,9 +129,13 @@ export function Multimaster() {
           <TabGroup activeTab={tab} className="flex-1" onChange={setTab} tabs={TABS} />
           {refresh}
         </div>
-        {tab === "topology" && <TopologyTab memberErrors={memberErrors} onConnect={connect} ownKeys={ownKeys} view={view} />}
-        {tab === "health" && <HealthTab view={view} />}
-        {tab === "configuration" && <ConfigTab configErrors={configErrors} reports={view.reports} />}
+        {tab === "topology" && (ownReplica
+          ? <ReplicaTopology memberErrors={memberErrors} onConnect={connect} own={ownReplica} ownKeys={ownKeys} view={view} />
+          : <TopologyTab memberErrors={memberErrors} onConnect={connect} ownKeys={ownKeys} view={view} />)}
+        {tab === "health" && (ownReplica ? <ReplicaHealth own={ownReplica} view={view} /> : <HealthTab view={view} />)}
+        {tab === "configuration" && (
+          <ConfigTab configErrors={configErrors} reports={ownReplica ? [ownReplica] : view.memberReports} />
+        )}
       </>
     )
   }

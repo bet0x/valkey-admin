@@ -7,23 +7,31 @@ The Multi-Master page shows a mesh of Valkey nodes that run with `active-replica
 
 The page is for a Valkey build with multi-master. A plain Valkey has no `# Multimaster` section in its `INFO`, so Valkey Admin shows no **Multi-Master** item, no multi-master card and no multi-master alert for it, and its pages are the same as before. A direct link to the page of a plain Valkey says "This is not a multi-master node".
 
+Valkey Admin sorts the nodes with a `# Multimaster` section into two kinds:
+
+- A **member** of a mesh: `mm_status` is not `disabled`.
+- A **read replica** of a member: `mm_status:disabled`, `role:slave` and `mm_rules:1`. It is a plain replica of a member, and it applies the stream of its primary with the multi-master rules. It is part of the mesh of its primary, not a mesh of its own. See [Read replicas](#read-replicas).
+
+A node with `mm_status:disabled` that is not a replica of a member gets the same handling as a plain Valkey. Examples are a former replica after `REPLICAOF NO ONE`, or a node that loaded the RDB file of a member.
+
 ## How Valkey Admin reads the mesh
 
 - The page reads `INFO replication multimaster` and `CONFIG GET` of the multi-master configs through your own connection, with your Valkey user. It needs no [collector](/configuration/collectors/). For a cluster connection it reads each primary.
 - Valkey has no command that lists the peers with their state, and Valkey Admin keeps no passwords on the server. So the mesh is what the open connections report: each node reports its own links, and the page joins the reports of all your open connections that are linked to the current one. A peer with no open connection shows as **not connected**, with a **Connect** button.
+- The peers of a node name each other in `INFO` by the address that they connect to, often an IP. Your connection can use another name for the same node, such as a host name or a service name. Valkey Admin matches the nodes by their origin id first. Then it matches them by every address form: the address of the connection, the IPs that its host resolves to on the Valkey Admin server, and the `replica-announce-ip` and `replica-announce-port` of the node. The graph and the tables show each node by the address of its connection. Two connections to one node, for example by name and by IP, count as one node.
 - **Connect** opens a connection to the peer with the user, password, auth type, TLS settings and database of the current connection, as a new connection that you add by hand. When that connect fails, or when the browser does not keep the password of the current connection (the web app does not keep passwords), the **Add Connection** form opens with the peer and these settings filled in.
 - The page reads every 5 s while it is open. In the background, Valkey Admin reads each open multi-master connection every 30 s, for the sidebar dot and the badges on the Connections page.
 
 ## Sidebar and badges
 
-The **Multi-Master** item shows in the sidebar after **Send Command** when the current connection reads a multi-master node. Its dot shows the worst alert of the mesh: none when all is well, yellow for a warning, red for a critical alert. On the Connections page, an open multi-master connection has an `MM <status>` badge with the worst `mm_status` of its nodes.
+The **Multi-Master** item shows in the sidebar after **Send Command** when the current connection reads a member or a read replica of a member. Its dot shows the worst alert of the mesh: none when all is well, yellow for a warning, red for a critical alert. On the Connections page, an open connection to a member has an `MM <status>` badge with the worst `mm_status` of its nodes. A connection to a read replica has a neutral `MM replica` badge.
 
 ## Topology tab
 
-- **Summary cards:** **Mesh status** (the worst `mm_status` of the nodes that report), **Nodes** (nodes that report, of all members that the links name), **Links up** (links in state `up`, of all links), **Pending frames** (sum of `mm_pending_frames`: frames sent to peers that wait for an ACK) and **Max apply lag** (the largest `replay_lag_ms`).
-- **Mesh graph:** one box for each member, with its address, the first 8 characters of its origin id and its `mm_status`. A line joins two members with links. Each half of a line is the link that the node next to it reports: blue for up, yellow for a full sync or repair, red and dashed for down, grey and dashed when that node does not report (no open connection). The label of a half is the apply lag and the frames without ACK. Above 4 members, the links table comes first and the graph opens with **Show graph**.
-- **Links:** one row for each `master_<n>` line of each node, down links first: from, to, state, stream (**primary stream** is the link to `master_host:master_port` of `INFO replication`; the others are **forward** links), apply lag, pending frames against `rreplay-pending-max-entries` (at the cap the node drops frames and repairs them with a sync), backlog, clock offset, RTT, last I/O, sync (`fullsync required` or `repair pending`) and the multi-master features that an older peer does not support.
-- **Read replicas:** plain replicas of each node (`slave<n>` lines whose origin is not a peer).
+- **Summary cards:** **Mesh status** (the worst `mm_status` of the members that report), **Nodes** (members that report, of all members that the links name), **Links up** (links in state `up`, of all links), **Pending frames** (sum of `mm_pending_frames`: frames sent to peers that wait for an ACK) and **Max apply lag** (the largest `replay_lag_ms`).
+- **Mesh graph:** one box for each member, with its address, the first 8 characters of its origin id and its `mm_status`. A read replica is a smaller box beyond its primary, joined to it by a thin dotted line. A line joins two members with links. Each half of a line is the link that the node next to it reports: blue for up, yellow for a full sync or repair, red and dashed for down, grey and dashed when that node does not report (no open connection). The label of a half is the apply lag and the frames without ACK. Above 4 members, the links table comes first and the graph opens with **Show graph**.
+- **Links:** one row for each `master_<n>` line of each member, down links first: from, to (by the address of its connection; the address in `INFO` shows on hover), state, stream (**primary stream** is the link to `master_host:master_port` of `INFO replication`; the others are **forward** links), apply lag, pending frames against `rreplay-pending-max-entries` (at the cap the node drops frames and repairs them with a sync), backlog, clock offset, RTT, last I/O, sync (`fullsync required` or `repair pending`) and the multi-master features that an older peer does not support.
+- **Read replicas:** the read replicas of each member: the `slave<n>` lines whose origin is not a peer, and the open connections to a read replica. The columns are the primary, the replica, whether a connection reads it, the state and the ACK lag of the `slave<n>` line, the offset lag (`master_repl_offset` of the primary minus the offset of the line) and the origin of the replica.
 - **Peer clusters:** in cluster mode, the `mm_cluster_peer<n>` lines: seed, state (`ok`, `stale` or `unknown`), primaries, slots, links, waiting frames and map age.
 
 ## Health tab
@@ -33,6 +41,17 @@ The **Multi-Master** item shows in the sidebar after **Send Command** when the c
 - **Origins** of the node that you select: origin id, address (from the links), direct link, digest state, gap, age, waiting frames and GC busy. An origin that no link names and that has made no progress for 60 s shows as **stale origin (old id after a restart?)**: a node that restarted with a new origin id leaves its old id on its peers.
 - **Flow control, Clock, State size and GC, Stale and dropped frames:** the fields of `INFO multimaster` for the node, with the link lag against `multi-master-flow-max-lag` and the op log against `multi-master-ops-max-entries`.
 - **History:** pending frames, flow link lag, max link apply lag and peers connected of the node over the last hour, from the `multimaster` epic of the collector. It needs a collector for the deployment and the [access check](/configuration/collectors/#access-check) of the `multimaster` feature (`INFO multimaster`). Without a collector, the page shows the reason in place of the charts.
+
+## Read replicas
+
+The page of a read replica of a member shows the mesh of its primary, with the replica under its primary:
+
+- **Header:** "*replica* is a read replica of *primary*".
+- **Topology tab:** the **Primary** panel shows the primary, `master_link_status`, the last I/O, whether a sync runs, the offset of the replica, the offset lag and the ACK lag. Below it are the graph, the links and the read replicas of the mesh of the primary, with this replica marked "this connection". The primary is `master_host:master_port` of `INFO replication`, so the replica finds it also when only one side has a connection. When no open connection reads a member, the graph shows the primary and the replica only, and the primary has a **Connect** button. It works the same as **Connect** for a peer.
+- **Health tab:** the alerts of the replica, its link to its primary, its multi-master rules and its state size. The `mm_digest` of a plain replica is not comparable to the digest of its primary in this Valkey version, so the page says "not comparable on a plain replica". It does not show a mismatch. Read replicas are also not part of the digest groups of the members.
+- **Configuration tab:** the configs of the replica only.
+
+On the page of a member, read replicas are not counted as nodes, and the config comparison leaves them out: a replica has `active-replica no`. The node dashboard of a read replica shows **Primary**, **Primary link** and **Last I/O** in place of the member cards.
 
 ## Configuration tab
 
@@ -58,8 +77,8 @@ A read-only table of the multi-master configs, with one column for each node tha
 | Stale origin | info | an origin that no link names, with no progress for 60 s |
 | Mixed versions | info | a peer that does not support a multi-master feature |
 | Mesh not closed | info | `mm_mesh_closed:0` for 3 reads in a row: tombstones go only by `mvcc-tombstone-max-age` |
-| Plain replica | info | `mm_status:disabled`: a plain replica of a multi-master node |
+| Replica link to its primary down | warning | a read replica with `master_link_status` not `up` |
 
-Counters since start (dropped frames, stream tag conflicts) raise an alert only when they grow between two reads, and the alert stays for a minute. A counter above 0 from an earlier event raises nothing. On a plain replica of a multi-master node (`mm_status:disabled`), `mm_pending_frames` is not used: it grows with the load and is never acknowledged there.
+Counters since start (dropped frames, stream tag conflicts) raise an alert only when they grow between two reads, and the alert stays for a minute. A counter above 0 from an earlier event raises nothing. On a read replica (`mm_status:disabled`), `mm_pending_frames` is not used: it grows with the load and is never acknowledged there.
 
 The [node dashboard](/features/dashboard/) of a multi-master node also shows its `mm_status`, and the [MCP server](/features/mcp/) has a `get_multimaster_status` tool with the same data and alerts. With [OpenTelemetry export](/features/otel-export/#multi-master) on, the collector exports the multi-master metrics.

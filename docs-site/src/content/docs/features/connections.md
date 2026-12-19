@@ -100,7 +100,7 @@ Enable TLS for encrypted connections. Optionally verify the server certificate â
 
 ## Multi-Master Nodes
 
-An open connection to a [multi-master](/features/multimaster/) node has an `MM <status>` badge next to its status, coloured by its `mm_status`: green for `ok`, yellow for a warning state such as `degraded`, red for `diverged` or `queue_full`, grey for `disabled` (a plain replica of a multi-master node). The **Connect** button of a peer on the Multi-Master page adds a connection with the credentials of the current connection.
+An open connection to a [multi-master](/features/multimaster/) node has an `MM <status>` badge next to its status, coloured by its `mm_status`: green for `ok`, yellow for a warning state such as `degraded`, and red for `diverged` or `queue_full`. A connection to a plain read replica of a multi-master node has a neutral `MM replica` badge. A node with `mm_status:disabled` and no multi-master primary has no badge. The **Connect** button of a peer on the Multi-Master page adds a connection with the credentials of the current connection.
 
 ## Next Steps
 

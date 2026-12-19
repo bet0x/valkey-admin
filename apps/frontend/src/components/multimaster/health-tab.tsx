@@ -40,7 +40,7 @@ function Convergence({ view }: { view: MeshView }) {
         </>}
         label="Convergence"
       >
-        {view.reports.map(({ key, address, node }) => (
+        {view.memberReports.map(({ key, address, node }) => (
           <Tr key={key} severity={statusSeverity(node.status) === "critical" ? "critical" : undefined}>
             <Td className="font-mono">{address}</Td>
             <Td><StatusBadge status={node.status} /></Td>
@@ -63,10 +63,11 @@ function Convergence({ view }: { view: MeshView }) {
         </summary>
         <p className="my-2 text-muted-foreground">
           {digestGroupsText(view.digest)} The nodes are grouped by mm_digest, the digest of the frames that each node applied.
-          The groups are a detail for diagnosis, not a verdict.
+          The groups are a detail for diagnosis, not a verdict. Read replicas are not in the groups: the mm_digest of a plain
+          replica is not comparable to its primary.
         </p>
         <ul className="flex flex-col gap-1">
-          {view.reports.map(({ key, address, node }) => (
+          {view.memberReports.map(({ key, address, node }) => (
             <li className="font-mono text-xs" key={key}>
               {address}: {node.convergence.digest ?? "—"}
               {node.convergence.digest && <span className="ml-1 text-muted-foreground">group {groupOf.get(node.convergence.digest)}</span>}
@@ -263,9 +264,9 @@ function History({ report }: { report: ConnectionReport }) {
 }
 
 export function HealthTab({ view }: { view: MeshView }) {
-  const [selected, setSelected] = useState(view.reports[0]?.key)
-  const report = view.reports.find((r) => r.key === selected) ?? view.reports[0]
-  const nodeTabs = view.reports.map((r) => ({ id: r.key, label: <span className="font-mono">{r.address}</span> }))
+  const [selected, setSelected] = useState(view.memberReports[0]?.key)
+  const report = view.memberReports.find((r) => r.key === selected) ?? view.memberReports[0]
+  const nodeTabs = view.memberReports.map((r) => ({ id: r.key, label: <span className="font-mono">{r.address}</span> }))
   return (
     <div className="flex flex-col gap-4">
       <div>

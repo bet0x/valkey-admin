@@ -7,6 +7,12 @@
  * plain Valkey has no such section: `parseMultimasterInfo` then returns
  * `undefined`, and no multi-master view or alert applies.
  *
+ * A node with the section is a member of a mesh (an active replica), or a
+ * plain read replica of a member (`mm_status:disabled`, a replica that
+ * follows the multi-master rules of its primary: `mm_rules:1`). A node with
+ * `mm_status:disabled` that is not such a replica (a former replica, or a
+ * node that loaded the RDB of a member) is treated as a plain Valkey.
+ *
  * The server, the collector, the MCP server and the frontend read the state
  * only through this file, so they show the same fields and the same alerts.
  * This file has no Node import, so the frontend can use it.
@@ -95,6 +101,25 @@ export interface MultimasterLink {
   unsupported: string[]
 }
 
+/** A member of a mesh, or a plain read replica of a member. */
+export type MultimasterNodeKind = "member" | "replica"
+
+/** The primary of a node that replicates: INFO replication of a replica. */
+export interface MultimasterPrimary {
+  host: string
+  port: number
+  /** `host:port` of the primary, as the replica names it (`master_host`, `master_port`). */
+  address: string
+  /** `master_link_status`: `up` or `down`. */
+  linkStatus?: string
+  up: boolean
+  /** `master_last_io_seconds_ago`. */
+  lastIoSeconds?: number
+  syncInProgress: boolean
+  /** `slave_repl_offset`: the replication offset that the replica processed. */
+  replicaOffset?: number
+}
+
 /** One replica of the node: a `slave<n>` line of INFO replication. */
 export interface MultimasterReplica {
   index: number
@@ -150,6 +175,14 @@ export interface MultimasterPeerCluster {
 }
 
 export interface MultimasterNode {
+  /** A member of a mesh, or a plain read replica of a member (`mm_status:disabled`). */
+  kind: MultimasterNodeKind
+  /** `role` of INFO replication: `master` or `slave`. */
+  role?: string
+  /** The primary of the node, when it replicates (`master_host`). A member names its primary stream here. */
+  primary?: MultimasterPrimary
+  /** `master_repl_offset`: the replication offset of the node. */
+  replOffset?: number
   status: string
   severity: MultimasterSeverity
   ready: boolean
@@ -249,7 +282,7 @@ export interface MultimasterNode {
  * load and has no ACK to clear it, so it does not mean frames that wait (val-specs T-243).
  */
 export const pendingFramesOf = (node: MultimasterNode): number | undefined =>
-  (node.status === "disabled" ? undefined : node.pendingFrames)
+  (node.kind === "replica" ? undefined : node.pendingFrames)
 
 /** Fields of an INFO text, all sections in one map, as `parseInfo` does. */
 export const infoFields = (text: string): Record<string, string> => {
@@ -398,20 +431,51 @@ const numericMetrics = (fields: Record<string, string>): Record<string, number> 
 const text = (value: string | undefined): string | undefined => (value === undefined || value === "" ? undefined : value)
 
 /**
+ * The kind of a node with a multi-master section: a member (`mm_status` is
+ * not `disabled`), a plain replica of a member (`disabled`, `role:slave` and
+ * `mm_rules:1`: it applies the frames of its primary with the multi-master
+ * rules), or none (`disabled` without a multi-master primary).
+ */
+export const multimasterKindOf = (fields: Record<string, string>): MultimasterNodeKind | undefined => {
+  if (fields.mm_status === undefined) return undefined
+  if (fields.mm_status !== "disabled") return "member"
+  return fields.role === "slave" && fields.master_host !== undefined && flag(fields.mm_rules) ? "replica" : undefined
+}
+
+/**
  * The multi-master state of a node from its INFO fields (all sections in one
- * map, as the dashboard and `infoFields` have them). `undefined` when the node
- * has no multi-master section: a plain Valkey.
+ * map, as the dashboard and `infoFields` have them). The fields need the
+ * replication and multimaster sections. `undefined` for a plain Valkey, and
+ * for a node with `mm_status:disabled` that is not a replica of a member
+ * (see `multimasterKindOf`).
  */
 export const multimasterFromFields = (fields: Record<string, string>): MultimasterNode | undefined => {
   const status = fields.mm_status
-  if (status === undefined) return undefined
+  const kind = multimasterKindOf(fields)
+  if (status === undefined || kind === undefined) return undefined
   const num = (key: string) => toNumber(fields[key])
   const isCluster = fields.mm_cluster_peer_clusters !== undefined
   const primaryHost = fields.master_host
   const primaryPort = toNumber(fields.master_port)
   const withStream = (link: MultimasterLink): MultimasterLink =>
     ({ ...link, primaryStream: link.host === primaryHost && link.port === primaryPort })
+  const primary: MultimasterPrimary | undefined = primaryHost !== undefined && primaryPort !== undefined
+    ? {
+      host: primaryHost,
+      port: primaryPort,
+      address: `${primaryHost}:${primaryPort}`,
+      linkStatus: text(fields.master_link_status),
+      up: fields.master_link_status === "up",
+      lastIoSeconds: num("master_last_io_seconds_ago"),
+      syncInProgress: flag(fields.master_sync_in_progress),
+      replicaOffset: num("slave_repl_offset"),
+    }
+    : undefined
   return {
+    kind,
+    role: text(fields.role),
+    ...(primary && { primary }),
+    replOffset: num("master_repl_offset"),
     status,
     severity: statusSeverity(status),
     ready: flag(fields.mm_ready),
@@ -504,8 +568,8 @@ export const multimasterFromFields = (fields: Record<string, string>): Multimast
 /** The multi-master state of a node from an INFO reply text. `undefined` for a plain Valkey. */
 export const parseMultimasterInfo = (info: string): MultimasterNode | undefined => multimasterFromFields(infoFields(info))
 
-/** Whether INFO fields come from a multi-master node (also a plain replica of one: `mm_status:disabled`). */
-export const isMultimasterInfo = (fields: Record<string, string>): boolean => fields.mm_status !== undefined
+/** Whether INFO fields come from a member of a mesh or a plain replica of a member (see `multimasterKindOf`). */
+export const isMultimasterInfo = (fields: Record<string, string>): boolean => multimasterKindOf(fields) !== undefined
 
 /** The INFO sections that the multi-master views read. */
 export const MULTIMASTER_INFO_SECTIONS = ["replication", "multimaster"] as const
@@ -627,7 +691,7 @@ export const MULTIMASTER_CONFIG_NAMES: readonly string[] = MULTIMASTER_CONFIGS.m
 export type MultimasterAlertCode =
   | "diverged" | "queue_full" | "clock_skew_refusing" | "link_down" | "no_peers" | "syncing" | "flow_hold" | "clock_skew"
   | "ops_log_high" | "origin_silent" | "origin_stale" | "frames_dropped" | "stream_tag_conflict" | "config_mismatch"
-  | "mixed_versions" | "gc_by_age_only" | "replica_of_mm"
+  | "mixed_versions" | "gc_by_age_only" | "primary_link_down"
 
 export interface MultimasterAlert {
   code: MultimasterAlertCode
@@ -715,11 +779,14 @@ export const multimasterAlerts = (
   const add = (alert: Omit<MultimasterAlert, "node">) => alerts.push({ ...alert, ...(address && { node: address }) })
   const configNumber = (name: string) => toNumber(configs?.[name])
 
-  if (node.status === "disabled") {
+  if (node.kind === "replica" && node.primary && !node.primary.up) {
+    const since = node.primary.lastIoSeconds === undefined ? "" : ` (last I/O ${node.primary.lastIoSeconds} s ago)`
     add({
-      code: "replica_of_mm",
-      severity: "info",
-      message: "Plain replica of a multi-master node: it applies the frames of its primary with the multi-master rules.",
+      code: "primary_link_down",
+      severity: "warning",
+      message: `The link of this read replica to its primary ${node.primary.address} is ${node.primary.linkStatus ?? "down"}${since}. `
+        + "Reads on the replica get older data until the link is up.",
+      peer: node.primary.address,
     })
   }
 
@@ -750,7 +817,7 @@ export const multimasterAlerts = (
     add({
       code: "link_down",
       severity: node.peersConnected === 0 && node.peersConfigured > 0 ? "critical" : "warning",
-      message: node.status === "disabled"
+      message: node.kind === "replica"
         ? `The link to the primary ${link.address} is ${link.state}.`
         : `The link to ${link.address} is ${link.state}. The node keeps its writes for the peer (${link.pendingFrames} frames wait).`,
       peer: link.address,
@@ -831,7 +898,7 @@ export const multimasterAlerts = (
   for (const link of older) {
     add({ code: "mixed_versions", severity: "info", message: `Peer ${link.address} does not support: ${link.unsupported.join(", ")} (an older version).`, peer: link.address })
   }
-  if (node.meshClosed === false && (trend?.meshOpenReads ?? 0) >= MESH_OPEN_READS && node.peersConfigured > 0 && node.status !== "disabled") {
+  if (node.meshClosed === false && (trend?.meshOpenReads ?? 0) >= MESH_OPEN_READS && node.peersConfigured > 0 && node.kind === "member") {
     add({
       code: "gc_by_age_only",
       severity: "info",
@@ -847,15 +914,21 @@ export interface MeshReport {
   key: string
   /** `host:port` that Valkey Admin uses for the node. */
   address: string
+  /**
+   * Other `host:port` forms of the node: the resolved IPs of its host and its
+   * announced address. INFO of the peers names a node by the address that
+   * they connect to, which can differ from the host of the connection.
+   */
+  aliases?: string[]
   node: MultimasterNode
   configs?: Record<string, string> | null
   /** The trend of the node over the reads of this connection, for the counter alerts. */
   trend?: MultimasterTrend
 }
 
-/** Alerts that need more than one node: configs that must be equal and differ. */
+/** Alerts that need more than one node: configs that must be equal and differ between the members (read replicas are left out). */
 export const meshAlerts = (reports: MeshReport[]): MultimasterAlert[] => {
-  const withConfigs = reports.filter((r) => r.configs)
+  const withConfigs = reports.filter((r) => r.configs && r.node.kind === "member")
   if (withConfigs.length < 2) return []
   return MULTIMASTER_CONFIGS.filter(({ mustMatch }) => mustMatch).flatMap(({ name }) => {
     const values = new Set(withConfigs.map((r) => r.configs![name]).filter((v) => v !== undefined))
@@ -869,16 +942,23 @@ export const meshAlerts = (reports: MeshReport[]): MultimasterAlert[] => {
   })
 }
 
-/** One member of a mesh. */
+/** One member of a mesh, or one read replica of a member. */
 export interface MeshMember {
   /** The origin id, or `addr:<host:port>` while the origin is not known. */
   id: string
+  /** A member of the mesh, or a plain read replica of a member. */
+  kind: MultimasterNodeKind
   originId?: string
+  /** `host:port`: the address of the connection that reads the node, else the address that the peers report. */
   address?: string
+  /** Every `host:port` form of the node that a report or a peer gives. */
+  addresses: string[]
   /** The report of this member, when a connection of Valkey Admin reads it. */
   reportKey?: string
   status?: string
   severity?: MultimasterSeverity
+  /** A read replica: the id of its primary member. */
+  primaryId?: string
 }
 
 /** One link `from -> to`: `from` has a `master_<n>` line for `to`. */
@@ -889,9 +969,10 @@ export interface MeshEdge {
 }
 
 export interface Mesh {
+  /** The members and the read replicas of the mesh. */
   members: MeshMember[]
   edges: MeshEdge[]
-  /** The keys of the reports in this mesh. */
+  /** The keys of the reports in this mesh (members and read replicas). */
   reportKeys: string[]
 }
 
@@ -899,10 +980,17 @@ const addressKey = (address: string) => `addr:${address}`
 
 /**
  * The meshes of a set of reports. A member is an origin: the origin of a
- * report, of a link or of an auto-mesh entry. Two reports are in one mesh
- * when they are connected through the links that they report. A link whose
- * peer origin is not known yet names the peer by its address; when a report
- * or another link has that address with an origin, the two are one member.
+ * report, of a link or of an auto-mesh entry. Two members are one node when
+ * they have the same origin id, else when one address form matches: the
+ * address of the connection, its aliases (resolved IPs, announced address)
+ * or the address that a peer link reports. Two reports are in one mesh when
+ * they are connected through the links that they report.
+ *
+ * A read replica of a member joins the mesh of its primary: from the
+ * `slave<n>` lines of the member that are not peers, and from the report of
+ * a replica connection (its origin id is the `uuid` of the `slave<n>` line,
+ * its primary is `master_host:master_port`). A replica whose primary no
+ * report or link names gets its primary as a member without a report.
  */
 export const buildMeshes = (reports: MeshReport[]): Mesh[] => {
   const members = new Map<string, MeshMember>()
@@ -920,44 +1008,95 @@ export const buildMeshes = (reports: MeshReport[]): Mesh[] => {
     const rb = find(b)
     if (ra !== rb) parent.set(rb, ra)
   }
-  const touch = (id: string, patch: Partial<MeshMember>) => {
-    const before = members.get(id)
-    members.set(id, { ...before, ...patch, id, address: before?.address ?? patch.address })
-    if (!parent.has(id)) parent.set(id, id)
-    const address = members.get(id)!.address
-    if (address && !addressToId.has(address)) addressToId.set(address, id)
+  const nameAddress = (address: string, id: string) => {
+    if (!addressToId.has(address)) addressToId.set(address, id)
+    const member = members.get(id)!
+    if (!member.addresses.includes(address)) member.addresses.push(address)
   }
+  const touch = (id: string, patch: Omit<Partial<MeshMember>, "addresses">, addresses: string[] = []) => {
+    const before = members.get(id)
+    const address = patch.reportKey !== undefined && patch.address ? patch.address : before?.address ?? patch.address
+    members.set(id, {
+      ...before, ...patch, id, kind: before?.kind === "member" ? "member" : patch.kind ?? before?.kind ?? "member",
+      address, addresses: before?.addresses ?? [],
+    })
+    if (!parent.has(id)) parent.set(id, id)
+    for (const a of [address, ...addresses]) if (a) nameAddress(a, id)
+  }
+  const memberAt = (addresses: string[], kind: MultimasterNodeKind) =>
+    addresses.map((a) => addressToId.get(a)).find((id) => id !== undefined && members.get(id)?.kind === kind)
+  const formsOf = (report: MeshReport) => [report.address, ...(report.aliases ?? [])]
 
-  for (const report of reports) {
-    const id = report.node.originId ?? addressKey(report.address)
+  const memberReports = reports.filter((r) => r.node.kind === "member")
+  const replicaReports = reports.filter((r) => r.node.kind === "replica")
+  const reportId = new Map<MeshReport, string>()
+
+  for (const report of memberReports) {
+    const id = report.node.originId ?? memberAt(formsOf(report), "member") ?? addressKey(report.address)
+    reportId.set(report, id)
     touch(id, {
+      kind: "member",
       originId: report.node.originId,
       address: report.address,
       reportKey: report.key,
       status: report.node.status,
       severity: report.node.severity,
-    })
-    addressToId.set(report.address, id)
+    }, formsOf(report))
   }
-  for (const report of reports) {
+  for (const report of memberReports) {
     for (const link of report.node.links) {
-      if (link.origin) touch(link.origin, { originId: link.origin, address: link.address })
+      if (link.origin) touch(link.origin, { kind: "member", originId: link.origin, address: link.address }, [link.address])
     }
     for (const entry of report.node.autoMeshEntries) {
-      if (entry.state === "member" && !entry.self) touch(entry.origin, { originId: entry.origin, address: entry.address })
+      if (entry.state !== "member" || entry.self) continue
+      touch(entry.origin, { kind: "member", originId: entry.origin, address: entry.address }, [entry.address])
     }
   }
 
-  const memberOfLink = (link: MultimasterLink) => link.origin ?? addressToId.get(link.address) ?? addressKey(link.address)
   const edges: MeshEdge[] = []
-  for (const report of reports) {
-    const from = report.node.originId ?? addressKey(report.address)
+  for (const report of memberReports) {
+    const from = reportId.get(report)!
     for (const link of report.node.links) {
-      const to = memberOfLink(link)
-      if (!members.has(to)) touch(to, { address: link.address })
+      const to = link.origin ?? memberAt([link.address], "member") ?? addressKey(link.address)
+      if (!members.has(to)) touch(to, { kind: "member", address: link.address })
       union(from, to)
       edges.push({ from, to, link })
     }
+  }
+
+  const isMember = (id: string | undefined) => id !== undefined && members.get(id)?.kind === "member"
+  for (const report of memberReports) {
+    const primaryId = reportId.get(report)!
+    for (const replica of report.node.replicas) {
+      if (isMember(replica.uuid) || memberAt([replica.address], "member")) continue
+      const id = replica.uuid ?? memberAt([replica.address], "replica") ?? addressKey(replica.address)
+      touch(id, { kind: "replica", originId: replica.uuid, address: replica.address, primaryId }, [replica.address])
+      union(primaryId, id)
+    }
+  }
+
+  for (const report of replicaReports) {
+    const forms = formsOf(report)
+    const known = (report.node.originId && members.has(report.node.originId) ? report.node.originId : undefined)
+      ?? memberAt(forms, "replica")
+    const id = known ?? report.node.originId ?? addressKey(report.address)
+    const primaryAddress = report.node.primary?.address
+    let primaryId = members.get(id)?.primaryId
+      ?? (primaryAddress ? memberAt([primaryAddress], "member") : undefined)
+    if (!primaryId && primaryAddress) {
+      primaryId = addressKey(primaryAddress)
+      touch(primaryId, { kind: "member", address: primaryAddress }, [primaryAddress])
+    }
+    touch(id, {
+      kind: "replica",
+      originId: report.node.originId,
+      address: report.address,
+      reportKey: report.key,
+      status: report.node.status,
+      severity: report.node.severity,
+      ...(primaryId && { primaryId }),
+    }, forms)
+    if (primaryId) union(primaryId, id)
   }
 
   const groups = new Map<string, Mesh>()
@@ -982,8 +1121,13 @@ export interface DigestAgreement {
   agree: boolean
 }
 
-/** Group the reports by `mm_digest`. */
-export const digestAgreement = (reports: MeshReport[]): DigestAgreement => {
+/**
+ * Group the member reports by `mm_digest`. Read replicas are left out: the
+ * `mm_digest` of a plain replica is not comparable to its primary today
+ * (val-specs T-226).
+ */
+export const digestAgreement = (allReports: MeshReport[]): DigestAgreement => {
+  const reports = allReports.filter((r) => r.node.kind === "member")
   const groups = new Map<string, string[]>()
   for (const { address, node } of reports) {
     const digest = node.convergence.digest
@@ -1003,7 +1147,12 @@ export interface MultimasterNodeReport {
   nodeId: string
   /** `host:port` of the node. */
   address: string
-  /** `null`: the node has no multi-master section (a plain Valkey). Absent when the read failed. */
+  /** Other `host:port` forms of the node: the resolved IPs of its host, and its announced address. */
+  aliases?: string[]
+  /**
+   * `null`: the node has no multi-master section (a plain Valkey), or it has
+   * `mm_status:disabled` and is not a replica of a member. Absent when the read failed.
+   */
   multimaster?: MultimasterNode | null
   /** The `CONFIG GET` reply for `MULTIMASTER_CONFIG_NAMES`. `null` when it failed (`configError`). */
   configs?: Record<string, string> | null

@@ -64,7 +64,7 @@ Restart the metrics process for the new values to take effect.
 
 ### Multi-master epic
 
-The `multimaster` epic reads `INFO multimaster` of each collected node every `poll_ms` (default `5000`) and stores the history that the [Multi-Master page](/features/multimaster/) shows: pending frames, peers connected and configured, links down, flow hold, flow link lag, the largest link apply lag, diverged origins, clock skew, op log entries, key clocks and stale relayed frames. A node with no `# Multimaster` section (a plain Valkey) is skipped: its history answers `unavailable` with the reason, and the collector sends no other command to it. With OpenTelemetry export on, the epic also feeds the [multi-master metrics](/features/otel-export/#multi-master). Remove the epic from `config.yml` to stop the extra `INFO` call on a deployment without multi-master.
+The `multimaster` epic reads `INFO replication multimaster` of each collected node every `poll_ms` (default `5000`) and stores the history that the [Multi-Master page](/features/multimaster/) shows: pending frames, peers connected and configured, links down, flow hold, flow link lag, the largest link apply lag, diverged origins, clock skew, op log entries, key clocks and stale relayed frames. A node with no `# Multimaster` section (a plain Valkey), or with `mm_status:disabled` and no multi-master primary, is skipped: its history answers `unavailable` with the reason, and the collector sends no other command to it. With OpenTelemetry export on, the epic also feeds the [multi-master metrics](/features/otel-export/#multi-master). Remove the epic from `config.yml` to stop the extra `INFO` call on a deployment without multi-master.
 
 ### Key scan fields
 

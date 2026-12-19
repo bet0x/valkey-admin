@@ -6,11 +6,12 @@ import { configureStore } from "@reduxjs/toolkit"
 import { CONNECTED, VALKEY } from "@common/src/constants"
 import { Multimaster } from "./Multimaster"
 import { AppSidebar } from "../ui/app-sidebar"
+import { MultimasterBadge } from "./mm-badge"
 import connectionReducer from "@/state/valkey-features/connection/connectionSlice"
 import clusterReducer from "@/state/valkey-features/cluster/clusterSlice"
 import collectorAccessReducer from "@/state/valkey-features/collectorAccess/collectorAccessSlice"
 import multimasterReducer, { multimasterFulfilled } from "@/state/valkey-features/multimaster/multimasterSlice"
-import { connIdOf, payloadOf } from "@/test/utils/multimaster-fixtures"
+import { DEMO_NODES, connIdOf, demoConnId, demoPayload, payloadOf, type DemoNode } from "@/test/utils/multimaster-fixtures"
 
 const CONFIGS = {
   "active-replica": "yes", "multi-master": "yes", "hll-sparse-max-bytes": "3000", "rreplay-pending-max-entries": "50000",
@@ -142,5 +143,84 @@ describe("Multi-Master page", () => {
     renderPage(store, 7894)
     expect(screen.getByText("This is not a multi-master node")).toBeInTheDocument()
     expect(screen.queryByTitle("Multi-Master")).toBeNull()
+  })
+})
+
+const demoStore = (names: readonly DemoNode[]) => configureStore({
+  reducer: {
+    [VALKEY.CONNECTION.name]: connectionReducer,
+    [VALKEY.CLUSTER.name]: clusterReducer,
+    [VALKEY.COLLECTOR_ACCESS.name]: collectorAccessReducer,
+    [VALKEY.MULTIMASTER.name]: multimasterReducer,
+  },
+  preloadedState: {
+    [VALKEY.CONNECTION.name]: {
+      connections: Object.fromEntries(names.map((name) => [demoConnId(name), {
+        status: CONNECTED, errorMessage: null, searchableText: "",
+        connectionDetails: { host: name, port: "6379", db: 0, tls: false, authType: "password", endpointType: "node", password: "" },
+      }])),
+    },
+  } as never,
+  middleware: (getDefault) => getDefault({ thunk: false, serializableCheck: false }),
+})
+
+const renderDemo = (store: ReturnType<typeof demoStore>, name: DemoNode) => render(
+  <Provider store={store}>
+    <MemoryRouter initialEntries={[`/${demoConnId(name)}/multimaster`]}>
+      <Routes>
+        <Route element={<><AppSidebar /><Multimaster /><MultimasterBadge connectionId={demoConnId(name)} /></>} path="/:id/multimaster" />
+      </Routes>
+    </MemoryRouter>
+  </Provider>,
+)
+
+describe("Multi-Master page of the demo (5 connections by service name)", () => {
+  const loaded = () => {
+    const store = demoStore(DEMO_NODES)
+    for (const name of DEMO_NODES) store.dispatch(multimasterFulfilled(demoPayload(name, CONFIGS)))
+    return store
+  }
+
+  it("shows the 3 members and the replica under mm1 on the page of mm2, with the links by member name", () => {
+    renderDemo(loaded(), "mm2")
+    const graph = screen.getByTestId("mesh-graph")
+    const shown = [...graph.querySelectorAll("[data-member]")].map((e) => [e.getAttribute("data-member"), e.getAttribute("data-kind")])
+    expect(shown.sort()).toEqual([["mm1:6379", null], ["mm2:6379", null], ["mm3:6379", null], ["replica:6379", "replica"]])
+    expect(within(graph).queryByText("Connect")).toBeNull()
+    const links = screen.getByRole("table", { name: "Multi-master links" })
+    expect(within(links).queryByText(/10\.79\.20\./)).toBeNull()
+    const replicas = screen.getByRole("table", { name: "Read replicas" })
+    expect(within(replicas).getByText("replica:6379")).toBeInTheDocument()
+    expect(within(replicas).getByText("mm1:6379")).toBeInTheDocument()
+    expect(screen.getByText("MM diverged")).toBeInTheDocument()
+  })
+
+  it("gives the replica a replica view: its primary, the mesh of mm1 with the replica highlighted, and its health", () => {
+    renderDemo(loaded(), "replica")
+    expect(screen.getByText(/is a read replica of/)).toBeInTheDocument()
+    expect(screen.getByText("MM replica")).toBeInTheDocument()
+    expect(screen.getAllByText("Primary").length).toBeGreaterThan(0)
+    expect(screen.getAllByText("mm1:6379").length).toBeGreaterThan(1)
+    const own = screen.getByTestId("mesh-graph").querySelector("[data-kind=\"replica\"]")!
+    expect(own).toHaveTextContent("this connection")
+    expect(screen.getByTestId("mesh-graph").querySelectorAll("[data-member]")).toHaveLength(4)
+    expect(screen.queryByText("No peer link")).toBeNull()
+    fireEvent.click(screen.getByText("Health"))
+    expect(screen.getByText("not comparable on a plain replica")).toBeInTheDocument()
+    expect(screen.queryByText("Convergence")).toBeNull()
+    fireEvent.click(screen.getByText("Configuration"))
+    expect(screen.getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Config", "replica:6379", "Nodes"])
+  })
+
+  it("shows the primary of a replica with Connect when no member is connected", () => {
+    const store = demoStore(["replica"])
+    store.dispatch(multimasterFulfilled(demoPayload("replica", CONFIGS)))
+    renderDemo(store, "replica")
+    const graph = screen.getByTestId("mesh-graph")
+    expect(graph.querySelector("[data-member=\"10.79.20.11:6379\"]")).toHaveTextContent("Connect")
+    expect(screen.getAllByText("Connect").length).toBeGreaterThanOrEqual(2)
+    fireEvent.click(screen.getAllByText("Connect")[0])
+    expect(store.getState()[VALKEY.CONNECTION.name].connections["10-79-20-11-6379-db0"].connectionDetails)
+      .toMatchObject({ host: "10.79.20.11", port: "6379", password: "" })
   })
 })

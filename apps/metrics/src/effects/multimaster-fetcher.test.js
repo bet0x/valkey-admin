@@ -36,7 +36,7 @@ describe("multimaster fetcher", () => {
   it("stores one row for each history metric of a multi-master node", async () => {
     const { fetcher, client, results, infos } = fetcherWith(fixture("flow-hold-7891"))
     const items = await fetcher.multimaster()
-    expect(client.info).toHaveBeenCalledWith(["multimaster"])
+    expect(client.info).toHaveBeenCalledWith(["replication", "multimaster"])
     const byMetric = Object.fromEntries(items.map(({ row }) => [row.metric, row.value]))
     expect(byMetric.pending_frames).toBe(2999)
     expect(byMetric.flow_holding).toBe(1)

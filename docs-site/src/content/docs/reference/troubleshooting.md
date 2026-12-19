@@ -195,6 +195,8 @@ The item shows only when the current connection reads a node with a `# Multimast
 
 The page shows the nodes that your open connections read. A peer with no open connection shows only what its peers report.
 
+A peer can also show as **not connected** next to its own connection when the two do not match. Valkey Admin matches nodes by origin id, and then by the connection address, the IPs of its host and the announced address (see [Multi-Master](/features/multimaster/#how-valkey-admin-reads-the-mesh)). A node whose peers reach it through a NAT or a proxy address that none of these give stays apart.
+
 **Fix:** Click **Connect** on the peer. It connects with the credentials of the current connection. When that fails, or when the browser does not keep the password, the **Add Connection** form opens with the peer filled in. See [Multi-Master](/features/multimaster/#how-valkey-admin-reads-the-mesh).
 
 ---

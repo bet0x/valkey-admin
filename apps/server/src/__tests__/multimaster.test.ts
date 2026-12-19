@@ -6,7 +6,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { GlideClient, GlideClusterClient } from "@valkey/valkey-glide"
 import { MULTIMASTER_CONFIG_NAMES, VALKEY } from "valkey-common"
-import { configReplyToMap, multimasterHistoryRequested, multimasterRequested } from "../actions/multimaster"
+import { aliasesOf, configReplyToMap, multimasterHistoryRequested, multimasterRequested, readNode } from "../actions/multimaster"
 import { createOwnerState, type OwnerState } from "../owner"
 import { _resetClusterRecords, joinRecord, recordFor, type ClusterNodeMap } from "../cluster-records"
 
@@ -52,7 +52,7 @@ describe("multimasterRequested", () => {
     assert.strictEqual(message.type, VALKEY.MULTIMASTER.multimasterFulfilled)
     assert.deepStrictEqual(calls.map((c) => c.args), [
       ["INFO", "replication", "multimaster"],
-      ["CONFIG", "GET", ...MULTIMASTER_CONFIG_NAMES],
+      ["CONFIG", "GET", ...MULTIMASTER_CONFIG_NAMES, "replica-announce-ip", "replica-announce-port"],
     ])
     const [node] = message.payload.nodes
     assert.strictEqual(node.nodeId, "127-0-0-1-7891")
@@ -104,6 +104,21 @@ describe("multimasterRequested", () => {
     assert.ok(calls.every((c) => c.options.route.type === "routeByAddress"))
   })
 
+  it("reads a plain replica of a member as a read replica, and a disabled node with no multi-master primary as plain", async () => {
+    const target = { nodeId: "replica-6379", host: "replica", port: 6379 }
+    const resolve = async () => ["10.79.20.15"]
+    const replica = fakeClient(GlideClient, (args) => (args[0] === "INFO" ? fixture("demo-replica") : ["replica-announce-ip", ""]))
+    const node = await readNode(replica.client, target, resolve)
+    assert.strictEqual(node.multimaster?.kind, "replica")
+    assert.strictEqual(node.multimaster?.primary?.address, "10.79.20.11:6379")
+    assert.deepStrictEqual(node.aliases, ["10.79.20.15:6379"])
+    assert.deepStrictEqual(node.configs, {})
+    const detached = fakeClient(GlideClient, () => fixture("detached-7895"))
+    const plain = await readNode(detached.client, { nodeId: "n", host: "127.0.0.1", port: 7895 }, resolve)
+    assert.strictEqual(plain.multimaster, null)
+    assert.strictEqual(detached.calls.length, 1)
+  })
+
   it("answers an error for a connection that is not open", async () => {
     const messages: any[] = []
     const ws = { readyState: 1, OPEN: 1, send: (m: string) => messages.push(JSON.parse(m)) }
@@ -111,6 +126,21 @@ describe("multimasterRequested", () => {
       { type: VALKEY.MULTIMASTER.multimasterRequested, payload: { connectionId: CONN } } as any,
     )
     assert.strictEqual(messages[0].type, VALKEY.MULTIMASTER.multimasterError)
+  })
+})
+
+describe("aliasesOf", () => {
+  it("gives the resolved IPs and the announced address of a node, not its own address", async () => {
+    assert.deepStrictEqual(
+      await aliasesOf(
+        { host: "mm1", port: 6379 },
+        { "replica-announce-ip": "203.0.113.5", "replica-announce-port": "16379" },
+        async () => ["10.79.20.11", "10.79.20.11"],
+      ),
+      ["10.79.20.11:6379", "203.0.113.5:16379"],
+    )
+    assert.deepStrictEqual(await aliasesOf({ host: "127.0.0.1", port: 7891 }, undefined, async () => ["127.0.0.1"]), [])
+    assert.deepStrictEqual(await aliasesOf({ host: "nohost", port: 1 }, {}, async () => { throw new Error("ENOTFOUND") }), [])
   })
 })
 

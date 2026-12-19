@@ -1,6 +1,7 @@
 import { buildConnectionId, normalizeEndpoint } from "@common/src/connection-id.ts"
 import {
-  pendingFramesOf, type DigestAgreement, type MeshEdge, type MultimasterAlertCode, type MultimasterLink
+  pendingFramesOf, type DigestAgreement, type Mesh, type MeshEdge, type MeshMember, type MultimasterAlertCode, type MultimasterLink,
+  type MultimasterReplica
 } from "@common/src/multimaster.ts"
 import type { ConnectionReport, MeshView } from "@/state/valkey-features/multimaster/multimasterSelectors"
 
@@ -36,42 +37,86 @@ export const pairsOf = (edges: MeshEdge[]): Pair[] => {
   return [...pairs.values()]
 }
 
+/**
+ * The address to show for a `host:port` that a node reports: the address of
+ * the member that has this address form (the host of its connection), else
+ * the address itself.
+ */
+export const displayAddresses = (mesh: Mesh): Map<string, string> => {
+  const out = new Map<string, string>()
+  for (const member of mesh.members) {
+    if (!member.address) continue
+    for (const form of member.addresses) if (!out.has(form)) out.set(form, member.address)
+  }
+  return out
+}
+
 export interface LinkRow {
   from: string
+  /** The member at the other end of the link, by the address of its connection when it has one. */
+  to: string
   link: MultimasterLink
   /** `rreplay-pending-max-entries` of the node, when CONFIG GET answered and it is not 0. */
   pendingCap?: number
-  /** The node is a plain replica (`mm_status:disabled`): its pending frames mean nothing. */
+  /** The node is a plain read replica: its pending frames mean nothing. */
   plainReplica: boolean
 }
 
 const TONE_RANK = { down: 0, syncing: 1, none: 2, up: 3 } as const
 
-/** The links of all reports, down links first. */
-export const linkRows = (reports: ConnectionReport[]): LinkRow[] =>
+/** The links of all reports, down links first. `names` gives the member address of each address form (`displayAddresses`). */
+export const linkRows = (reports: ConnectionReport[], names: Map<string, string> = new Map()): LinkRow[] =>
   reports
     .flatMap((r) => {
       const cap = Number(r.configs?.["rreplay-pending-max-entries"])
       return r.node.links.map((link) => ({
         from: r.address,
+        to: names.get(link.address) ?? link.address,
         link,
         ...(cap > 0 && { pendingCap: cap }),
-        plainReplica: r.node.status === "disabled",
+        plainReplica: r.node.kind === "replica",
       }))
     })
     .sort((x, y) => TONE_RANK[linkTone(x.link)] - TONE_RANK[linkTone(y.link)]
-      || x.from.localeCompare(y.from) || x.link.address.localeCompare(y.link.address))
+      || x.from.localeCompare(y.from) || x.to.localeCompare(y.to))
+
+export interface ReadReplicaRow {
+  /** The primary member, by the address of its connection. */
+  primary: string
+  member: MeshMember
+  /** The `slave<n>` line of the primary for this replica, when the primary reports. */
+  line?: MultimasterReplica
+  /** Bytes that the replica has not processed: `master_repl_offset` of the primary minus the offset of its `slave<n>` line. */
+  offsetLag?: number
+}
+
+/** The read replicas of the mesh, under their primary, with the replication line of the primary when it reports. */
+export const readReplicaRows = (view: MeshView): ReadReplicaRow[] => {
+  const byId = new Map(view.mesh.members.map((m) => [m.id, m]))
+  const reportOf = new Map(view.reports.map((r) => [r.key, r]))
+  return view.replicas.map((member) => {
+    const primary = member.primaryId ? byId.get(member.primaryId) : undefined
+    const primaryReport = primary?.reportKey ? reportOf.get(primary.reportKey) : undefined
+    const line = primaryReport?.node.replicas
+      .find((r) => (member.originId && r.uuid === member.originId) || member.addresses.includes(r.address))
+    const offsetLag = line?.offset !== undefined && primaryReport?.node.replOffset !== undefined
+      ? Math.max(0, primaryReport.node.replOffset - line.offset)
+      : undefined
+    return { primary: primary?.address ?? "—", member, ...(line && { line }), ...(offsetLag !== undefined && { offsetLag }) }
+  }).sort((x, y) => x.primary.localeCompare(y.primary) || (x.member.address ?? "").localeCompare(y.member.address ?? ""))
+}
 
 /** The summary numbers of the Topology tab. */
 export const topologySummary = (view: MeshView) => {
-  const links = view.reports.flatMap((r) => r.node.links)
+  const links = view.memberReports.flatMap((r) => r.node.links)
   const lags = links.map((l) => l.replayLagMs).filter((n): n is number => n !== undefined)
   return {
-    reporting: view.reports.length,
-    members: view.mesh.members.length,
+    reporting: view.memberReports.length,
+    members: view.members.length,
+    replicas: view.replicas.length,
     linksUp: links.filter((l) => l.up).length,
     links: links.length,
-    pendingFrames: view.reports.reduce((sum, r) => sum + (pendingFramesOf(r.node) ?? 0), 0),
+    pendingFrames: view.memberReports.reduce((sum, r) => sum + (pendingFramesOf(r.node) ?? 0), 0),
     maxLagMs: lags.length > 0 ? Math.max(...lags) : undefined,
   }
 }
@@ -120,7 +165,7 @@ export const ALERT_INFO: Record<MultimasterAlertCode, { title: string; field: st
   config_mismatch: { title: "Config differs", field: "CONFIG GET" },
   mixed_versions: { title: "Mixed versions", field: "master_<n> mm_<feature>_unsupported" },
   gc_by_age_only: { title: "Mesh not closed", field: "mm_mesh_closed=0" },
-  replica_of_mm: { title: "Plain replica", field: "mm_status=disabled" },
+  primary_link_down: { title: "Replica link to its primary down", field: "master_link_status of the read replica" },
 }
 
 /** `host:port` (also `[v6]:port`) as a host and a port. */

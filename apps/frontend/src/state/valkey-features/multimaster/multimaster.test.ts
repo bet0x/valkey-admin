@@ -6,9 +6,9 @@ import reducer, {
   multimasterRequested
 } from "./multimasterSlice"
 import {
-  meshViewOf, selectIsMultimaster, selectMeshSeverity, selectMeshView, selectMultimasterPagesOpen
+  meshViewOf, selectIsMultimaster, selectMeshSeverity, selectMeshView, selectMultimasterKind, selectMultimasterPagesOpen
 } from "./multimasterSelectors"
-import { connIdOf, nodeReport, payloadOf } from "@/test/utils/multimaster-fixtures"
+import { DEMO_NODES, connIdOf, demoConnId, demoPayload, nodeReport, payloadOf } from "@/test/utils/multimaster-fixtures"
 import connectionReducer, { closeConnectionFulfilled } from "@/state/valkey-features/connection/connectionSlice"
 
 const connection = (port: number, status: string = CONNECTED) => ({
@@ -21,6 +21,81 @@ const makeStore = (ports: number[], statuses: Record<number, string> = {}) => co
     [VALKEY.CONNECTION.name]: { connections: Object.fromEntries(ports.map((p) => [connIdOf(p), connection(p, statuses[p])])) },
   } as never,
   middleware: (getDefault) => getDefault({ thunk: false, serializableCheck: false }),
+})
+
+const demoStore = () => configureStore({
+  reducer: { [VALKEY.CONNECTION.name]: connectionReducer, [VALKEY.MULTIMASTER.name]: reducer },
+  preloadedState: {
+    [VALKEY.CONNECTION.name]: {
+      connections: Object.fromEntries(DEMO_NODES.map((name) => [demoConnId(name), {
+        status: CONNECTED, errorMessage: null, searchableText: "", connectionDetails: { host: name, port: "6379", db: 0, tls: false },
+      }])),
+    },
+  } as never,
+  middleware: (getDefault) => getDefault({ thunk: false, serializableCheck: false }),
+})
+
+describe("the demo mesh with 5 connections by service name", () => {
+  const loaded = () => {
+    const store = demoStore()
+    for (const name of DEMO_NODES) store.dispatch(multimasterFulfilled(demoPayload(name)))
+    return store
+  }
+
+  it("shows the 3 members and the replica under mm1 from each member", () => {
+    const store = loaded()
+    for (const name of ["mm1", "mm2", "mm3"] as const) {
+      const view = selectMeshView(demoConnId(name))(store.getState())!
+      expect(view.self).toBe("member")
+      expect(view.members.map((m) => [m.address, Boolean(m.reportKey)]).sort()).toEqual([
+        ["mm1:6379", true], ["mm2:6379", true], ["mm3:6379", true],
+      ])
+      const mm1 = view.members.find((m) => m.address === "mm1:6379")!
+      expect(view.replicas.map((m) => [m.address, m.primaryId, Boolean(m.reportKey)])).toEqual([["replica:6379", mm1.id, true]])
+      expect(view.mesh.edges).toHaveLength(6)
+      expect(view.memberReports).toHaveLength(3)
+    }
+  })
+
+  it("gives the replica a replica view of the mesh of mm1", () => {
+    const view = selectMeshView(demoConnId("replica"))(loaded().getState())!
+    expect(view.self).toBe("replica")
+    expect(view.replica?.member.address).toBe("replica:6379")
+    expect(view.replica?.primary?.address).toBe("mm1:6379")
+    expect(view.members).toHaveLength(3)
+    expect(view.status).not.toBe("disabled")
+  })
+
+  it("shows the replica with its primary only, and Connect, when no member is connected", () => {
+    const store = demoStore()
+    store.dispatch(multimasterFulfilled(demoPayload("replica")))
+    const view = selectMeshView(demoConnId("replica"))(store.getState())!
+    expect(view.replica?.primary).toMatchObject({ address: "10.79.20.11:6379", kind: "member" })
+    expect(view.replica?.primary?.reportKey).toBeUndefined()
+    expect(view.memberReports).toEqual([])
+  })
+
+  it("classifies the connections: members, a read replica and plain Valkey", () => {
+    const state = loaded().getState()
+    expect(DEMO_NODES.map((name) => selectMultimasterKind(demoConnId(name))(state)))
+      .toEqual(["member", "member", "member", undefined, "replica"])
+    expect(selectIsMultimaster(demoConnId("plain"))(state)).toBe(false)
+  })
+
+  it("treats a node with mm_status:disabled and no multi-master primary as plain", () => {
+    const store = makeStore([7895])
+    store.dispatch(multimasterFulfilled(payloadOf("detached-7895", 7895)))
+    expect(selectIsMultimaster(connIdOf(7895))(store.getState())).toBe(false)
+    expect(selectMeshView(connIdOf(7895))(store.getState())).toBeUndefined()
+  })
+
+  it("joins two connections to one node by its origin id", () => {
+    const store = loaded()
+    const byIp = { ...demoPayload("mm2"), connectionId: "10-79-20-12-6379-db0" }
+    store.dispatch(multimasterFulfilled(byIp))
+    const view = selectMeshView(demoConnId("mm1"))(store.getState())!
+    expect(view.memberReports).toHaveLength(3)
+  })
 })
 
 describe("multimaster slice", () => {

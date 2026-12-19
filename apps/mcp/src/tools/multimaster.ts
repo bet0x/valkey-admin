@@ -51,9 +51,21 @@ const originSchema = z.object({
   ageSeconds: z.number().optional(),
 })
 
+const primarySchema = z.object({
+  address: z.string(),
+  linkStatus: z.string().optional(),
+  lastIoSeconds: z.number().optional(),
+  syncInProgress: z.boolean(),
+})
+
 const nodeSchema = z.object({
   address: z.string(),
-  multimaster: z.boolean().describe("false for a plain Valkey, which has no INFO multimaster section"),
+  multimaster: z.boolean().describe(
+    "false for a plain Valkey (no INFO multimaster section) and for a node with mm_status:disabled that is not a replica of a member",
+  ),
+  kind: z.enum(["member", "replica"]).optional()
+    .describe("member: a node of the mesh; replica: a plain read replica of a member, that applies its frames with the multi-master rules"),
+  primary: primarySchema.optional().describe("The primary of a read replica (master_host, master_link_status)"),
   error: z.string().optional(),
   status: z.string().optional().describe("mm_status: the verdict of the server"),
   ready: z.boolean().optional(),
@@ -114,10 +126,19 @@ export const toStatus = (reads: MultimasterPayload[]): Output => {
     if (report.error) return { address: report.address, multimaster: false, error: report.error }
     if (!node) return { address: report.address, multimaster: false }
     const cap = Number(report.configs?.["rreplay-pending-max-entries"])
-    const plainReplica = node.status === "disabled"
+    const plainReplica = node.kind === "replica"
     return {
       address: report.address,
       multimaster: true,
+      kind: node.kind,
+      ...(plainReplica && node.primary && {
+        primary: {
+          address: node.primary.address,
+          linkStatus: node.primary.linkStatus,
+          lastIoSeconds: node.primary.lastIoSeconds,
+          syncInProgress: node.primary.syncInProgress,
+        },
+      }),
       status: node.status,
       ready: node.ready,
       synced: node.synced,
@@ -189,6 +210,7 @@ export const registerMultimasterStatus = (server: McpServer, admin: AdminClient)
         "Returns the multi-master state of each node of the connection, as on the Valkey Admin Multi-Master page: mm_status " +
         "(the server's verdict), peers, frames that wait for an ACK, each peer link with its apply lag and queue, the origins " +
         "with their digest state, the multi-master configs and the alerts. A plain Valkey returns multimaster: false. " +
+        "A plain read replica of a member has kind: replica and its primary. " +
         "The tool reads the nodes 3 times 1 s apart, so an alert on a counter (dropped frames) means that it grew now.",
       outputSchema,
       annotations: {

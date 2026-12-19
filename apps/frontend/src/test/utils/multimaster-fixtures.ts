@@ -26,3 +26,28 @@ export const payloadOf = (name: string, port: number, configs?: Record<string, s
   nodes: [nodeReport(name, port, configs)],
   fetchedAt,
 })
+
+/** The compose demo: mm1 mm2 mm3 (members), plain (Valkey 9) and replica (a plain replica of mm1), connected by service name. */
+export const DEMO_NODES = ["mm1", "mm2", "mm3", "plain", "replica"] as const
+export type DemoNode = (typeof DEMO_NODES)[number]
+const DEMO_IP: Record<DemoNode, string> = {
+  mm1: "10.79.20.11", mm2: "10.79.20.12", mm3: "10.79.20.13", plain: "10.79.20.14", replica: "10.79.20.15",
+}
+
+export const demoConnId = (name: DemoNode) => `${name}-6379-db0`
+
+/** The `multimasterFulfilled` payload of the connection to a demo node, with the IP of its service name as an alias. */
+export const demoPayload = (name: DemoNode, configs: Record<string, string> = {}, fetchedAt = 1_000): MultimasterPayload => {
+  const node = parseMultimasterInfo(fixtureText(`demo-${name}`))
+  return {
+    connectionId: demoConnId(name),
+    fetchedAt,
+    nodes: [{
+      nodeId: `${name}-6379`,
+      address: `${name}:6379`,
+      aliases: [`${DEMO_IP[name]}:6379`],
+      multimaster: node ?? null,
+      ...(node && { configs }),
+    }],
+  }
+}
