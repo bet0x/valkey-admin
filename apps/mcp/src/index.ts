@@ -20,6 +20,7 @@ import { registerCommandLogs } from "./tools/command-logs"
 import { registerHotKeys } from "./tools/hot-keys"
 import { registerKeyMetadata } from "./tools/key-metadata"
 import { registerServerInfo } from "./tools/server-info"
+import { registerMultimasterStatus } from "./tools/multimaster"
 
 const HOSTNAME = "127.0.0.1"
 
@@ -39,6 +40,7 @@ const main = () => {
     registerCommandLogs(server, admin)
     registerClusterTopology(server, admin)
     registerKeyMetadata(server, admin)
+    registerMultimasterStatus(server, admin)
     return server
   }, { onerror })
   const handle = toNodeHandler(mcp, { onerror })

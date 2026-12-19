@@ -77,6 +77,7 @@ const READ_ONLY_ACTIONS = new Set<string>([
   VALKEY.CLUSTER.setClusterData,
   VALKEY.KEYS.getKeyMetadataRequested,
   VALKEY.COLLECTOR_ACCESS.collectorAccessRequested,
+  VALKEY.MULTIMASTER.multimasterRequested,
 ])
 
 const CONNECT_REPLIES = [

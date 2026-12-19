@@ -99,12 +99,15 @@ The `VALKEY_*` connection variables apply only in header mode, to requests that 
 | `get_command_logs` | Recent slow commands, large requests or large replies, largest first | `type` (`slow`, `large-request` or `large-reply`, default `slow`), `count` (default 20, max 100) | Yes | All nodes |
 | `get_cluster_topology` | Every node's address, role and primary, with memory, CPU and warnings per primary | None | No | All nodes |
 | `get_key_metadata` | Type, TTL, memory use and element count of named keys, never their values | `keys` (1 to 100 key names) | Yes | All nodes |
+| `get_multimaster_status` | Multi-master state of each node: `mm_status`, peers, pending frames, peer links, origins, configs and alerts | None | Yes | All primaries |
 
 `get_hot_keys` requires cluster mode, `cluster-slot-stats-enabled yes` and an LFU `maxmemory-policy` such as `allkeys-lfu` on at least one primary. A primary without them is listed in `nodeErrors` with the reason.
 
 `get_command_logs` reads `COMMANDLOG`, which needs Valkey 8.1 or later. Each node keeps its latest entries per log, so results show recent activity, not a time range. Results include the command name and argument count only, never the arguments, so key names and values stay out.
 
 `get_cluster_topology` returns the same data as the Cluster Topology view. Memory and CPU come from `INFO` on the primaries, so replicas are listed with their role and primary but no figures. CPU use compares two samples, so the first call after connecting waits about a second for the second sample.
+
+`get_multimaster_status` reads `INFO replication multimaster` and `CONFIG GET` of the multi-master configs through the Valkey Admin server, as the [Multi-Master](../../docs-site/src/content/docs/features/multimaster.md) page does, with no collector. It reads the nodes 3 times, 1 s apart, so an alert on a counter since start (dropped frames, stream tag conflicts) means that the counter grew during the call. A plain Valkey returns `multimaster: false`. Without the privilege for `CONFIG GET`, the node has `configs: null` and `configError`.
 
 `get_key_metadata` runs `TYPE`, `TTL`, `MEMORY USAGE` and, for hash, list, set, sorted set and stream keys, the matching length command (`HLEN`, `LLEN`, `SCARD`, `ZCARD` or `XLEN`). It never reads values. `MEMORY USAGE` samples large collections, so memory use is approximate. Keys that do not exist are returned with `exists: false`. In cluster mode each key is read from the node that owns it.
 
@@ -220,7 +223,7 @@ Before each call, the tool asks for the access check of the page that shows the 
 | `check-unavailable` | `Valkey Admin cannot check the privileges ...` | The service blocks the check for this data, for example big keys and hot keys on Memorystore |
 | `not-verified` | `Valkey Admin could not check the privileges ... on <host:port>` | A node did not answer the check. Try again later |
 
-`get_cluster_topology` and `get_key_metadata` read no collector data, so they have no access check.
+`get_cluster_topology`, `get_key_metadata` and `get_multimaster_status` read no collector data, so they have no access check.
 
 ## Check the connection
 
