@@ -11,7 +11,7 @@ import connectionReducer from "@/state/valkey-features/connection/connectionSlic
 import clusterReducer from "@/state/valkey-features/cluster/clusterSlice"
 import collectorAccessReducer from "@/state/valkey-features/collectorAccess/collectorAccessSlice"
 import multimasterReducer, { multimasterFulfilled } from "@/state/valkey-features/multimaster/multimasterSlice"
-import { DEMO_NODES, connIdOf, demoConnId, demoPayload, payloadOf, type DemoNode } from "@/test/utils/multimaster-fixtures"
+import { DEMO_NODES, connIdOf, demoConnId, demoLaterPayload, demoPayload, payloadOf, type DemoNode } from "@/test/utils/multimaster-fixtures"
 
 const CONFIGS = {
   "active-replica": "yes", "multi-master": "yes", "hll-sparse-max-bytes": "3000", "rreplay-pending-max-entries": "50000",
@@ -210,6 +210,40 @@ describe("Multi-Master page of the demo (5 connections by service name)", () => 
     expect(screen.queryByText("Convergence")).toBeNull()
     fireEvent.click(screen.getByText("Configuration"))
     expect(screen.getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Config", "replica:6379", "Nodes"])
+  })
+
+  it("shows the live traffic in text: frames per second on each link, bytes per second to the replica, ops per second", () => {
+    const store = loaded()
+    for (const name of DEMO_NODES) store.dispatch(multimasterFulfilled(demoLaterPayload(name, 1, {}, CONFIGS)))
+    renderDemo(store, "mm1")
+    const graph = screen.getByTestId("mesh-graph")
+    const labels = within(graph).getAllByTestId("link-label")
+    expect(labels).toHaveLength(6)
+    for (const label of labels) expect(label).toHaveTextContent(/^5K f\/s · 0 ms · \d+/)
+    expect(labels[0]).toHaveTextContent(/sends 5,000 frames per second to/)
+    expect(within(graph).getByTestId("replica-rate")).toHaveTextContent("1M B/s")
+    expect(within(graph).getAllByText("40K ops/s")).toHaveLength(4)
+    expect(within(graph).getByTestId("mesh-flow")).toBeInTheDocument()
+  })
+
+  it("marks the links of a node whose client writes flow control holds", () => {
+    const store = loaded()
+    for (const name of DEMO_NODES) {
+      const later = demoLaterPayload(name, 1, {}, CONFIGS)
+      if (name === "mm2") later.nodes[0].multimaster!.flow.holding = true
+      store.dispatch(multimasterFulfilled(later))
+    }
+    renderDemo(store, "mm1")
+    const held = within(screen.getByTestId("mesh-graph")).getAllByTestId("link-label").filter((l) => l.textContent!.startsWith("hold · "))
+    expect(held).toHaveLength(2)
+    for (const label of held) expect(label.title).toMatch(/^mm2:6379 sends .*flow control holds its client writes$/)
+  })
+
+  it("shows no rate before the second read", () => {
+    renderDemo(loaded(), "mm1")
+    const graph = screen.getByTestId("mesh-graph")
+    for (const label of within(graph).getAllByTestId("link-label")) expect(label).not.toHaveTextContent("f/s ·")
+    expect(within(graph).queryByTestId("replica-rate")).toBeNull()
   })
 
   it("shows the primary of a replica with Connect when no member is connected", () => {

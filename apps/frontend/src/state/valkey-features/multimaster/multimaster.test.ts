@@ -8,7 +8,7 @@ import reducer, {
 import {
   meshViewOf, selectIsMultimaster, selectMeshSeverity, selectMeshView, selectMultimasterKind, selectMultimasterPagesOpen
 } from "./multimasterSelectors"
-import { DEMO_NODES, connIdOf, demoConnId, demoPayload, nodeReport, payloadOf } from "@/test/utils/multimaster-fixtures"
+import { DEMO_NODES, connIdOf, demoConnId, demoLaterPayload, demoPayload, nodeReport, payloadOf } from "@/test/utils/multimaster-fixtures"
 import connectionReducer, { closeConnectionFulfilled } from "@/state/valkey-features/connection/connectionSlice"
 
 const connection = (port: number, status: string = CONNECTED) => ({
@@ -99,6 +99,26 @@ describe("the demo mesh with 5 connections by service name", () => {
 })
 
 describe("multimaster slice", () => {
+  it("keeps the live traffic of each node: no rate on the first read, rates per second after, none after a reset", () => {
+    const store = demoStore()
+    const traffic = () => store.getState()[VALKEY.MULTIMASTER.name].connections[demoConnId("mm1")].traffic!["mm1-6379"]
+    store.dispatch(multimasterFulfilled(demoPayload("mm1")))
+    expect(traffic().rates).toBeUndefined()
+    expect(traffic().ops).toEqual([])
+    store.dispatch(multimasterFulfilled(demoLaterPayload("mm1", 2)))
+    expect(traffic().rates!.seconds).toBe(2)
+    expect(traffic().rates!.links["10.79.20.12:6379"].txPerSec).toBe(5000)
+    expect(traffic().rates!.replicas["10.79.20.15:6379"]).toBe(1_000_000)
+    expect(traffic().ops).toEqual([{ at: 3_000, value: 40_000 }])
+    store.dispatch(multimasterFulfilled(demoLaterPayload("mm1", 3, { framesPerSec: 10_000 / 3, opsPerSec: 100 })))
+    expect(traffic().rates!.links["10.79.20.12:6379"].txPerSec).toBe(0)
+    expect(traffic().ops.map((o) => o.value)).toEqual([40_000, 100])
+    store.dispatch(multimasterFulfilled(demoPayload("mm1", {}, 5_000)))
+    expect(traffic().rates!.links["10.79.20.12:6379"].txPerSec).toBeUndefined()
+    store.dispatch(multimasterFulfilled(demoLaterPayload("mm1", 70)))
+    expect(traffic().ops).toEqual([{ at: 71_000, value: 40_000 }])
+  })
+
   it("stores each read, and keeps a trend for the counter alerts", () => {
     const store = makeStore([7891])
     store.dispatch(multimasterRequested({ connectionId: connIdOf(7891) }))

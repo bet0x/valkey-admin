@@ -1,9 +1,13 @@
 import { BookCopy, Plug, Server } from "lucide-react"
 import { statusSeverity, type MeshEdge, type MeshMember, type MultimasterLink } from "@common/src/multimaster.ts"
 import { Button } from "../ui/button"
+import { MeshFlow, type FlowLane } from "./mesh-flow"
 import { StatusBadge } from "./mm-ui"
-import { fmtNumber, linkTone, pairsOf, shortOrigin, type LinkTone } from "./mm-model"
-import type { MeshView } from "@/state/valkey-features/multimaster/multimasterSelectors"
+import {
+  flowOf, fmtNumber, fmtRate, laneRate, linkTone, pairsOf, rateWords, replicaRate, shortOrigin, type LinkTone
+} from "./mm-model"
+import type { ConnectionReport, MeshView } from "@/state/valkey-features/multimaster/multimasterSelectors"
+import type { NodeTraffic } from "@/state/valkey-features/multimaster/multimasterSlice"
 import { cn } from "@/lib/utils"
 
 const STROKE: Record<LinkTone, string> = {
@@ -20,11 +24,48 @@ const LABEL: Record<LinkTone, string> = {
   none: "",
 }
 
-/** The text of one half of a line: apply lag and frames without ACK, or the state of a link that is down. */
-const linkLabel = (link: MultimasterLink) =>
+const HOLD_LABEL = "border-orange-500 bg-orange-50 dark:bg-orange-500/10 text-orange-700 dark:text-orange-400"
+
+/**
+ * The text of one half of a line: frames per second that the node sends, apply
+ * lag and frames without ACK (with `hold` while flow control holds the writes
+ * of the node), or the state of a link that is down.
+ */
+const linkLabel = (link: MultimasterLink, perSec: number | undefined, held: boolean) =>
   link.up
-    ? `${fmtNumber(link.replayLagMs ?? 0)} ms · ${fmtNumber(link.pendingFrames)}`
+    ? [
+      held ? "hold" : undefined,
+      perSec !== undefined ? fmtRate(perSec, "f/s") : undefined,
+      `${fmtNumber(link.replayLagMs ?? 0)} ms`,
+      fmtNumber(link.pendingFrames),
+    ].filter(Boolean).join(" · ")
     : `${link.state} · ${fmtNumber(link.pendingFrames)} kept`
+
+/** The ops per second of a node over the last minute, as a small line. */
+function Sparkline({ ops }: { ops: NodeTraffic["ops"] }) {
+  if (ops.length < 2) return null
+  const first = ops[0].at
+  const span = Math.max(1, ops[ops.length - 1].at - first)
+  const top = Math.max(1, ...ops.map((o) => o.value))
+  const points = ops.map((o) => `${((o.at - first) / span) * 60},${14 - (o.value / top) * 12}`).join(" ")
+  return (
+    <svg aria-hidden className="inline-block align-middle" height="14" viewBox="0 0 60 14" width="60">
+      <polyline className="stroke-primary" fill="none" points={points} strokeWidth={1.2} vectorEffect="non-scaling-stroke" />
+    </svg>
+  )
+}
+
+/** The ops per second of a node and its sparkline; the number stays readable for screen readers. */
+function NodeOps({ traffic }: { traffic?: NodeTraffic }) {
+  const now = traffic?.ops.at(-1)?.value
+  if (now === undefined) return null
+  return (
+    <div className="flex items-center justify-center gap-1 text-[11px] text-muted-foreground" title={rateWords(now, "operations")}>
+      <span className="font-mono">{fmtRate(now, "ops/s")}</span>
+      <Sparkline ops={traffic!.ops} />
+    </div>
+  )
+}
 
 type Point = { x: number; y: number }
 
@@ -61,8 +102,8 @@ interface MeshGraphProps {
   onConnect?: (address: string) => void
 }
 
-function MemberCard({ member, own, error, onConnect }: {
-  member: MeshMember; own: boolean; error?: string; onConnect?: (address: string) => void
+function MemberCard({ member, own, error, onConnect, traffic }: {
+  member: MeshMember; own: boolean; error?: string; onConnect?: (address: string) => void; traffic?: NodeTraffic
 }) {
   const reporting = member.reportKey !== undefined
   if (member.kind === "replica") {
@@ -83,6 +124,7 @@ function MemberCard({ member, own, error, onConnect }: {
         <div className="text-[11px] text-muted-foreground">
           read replica{own ? " · this connection" : reporting ? "" : " · not connected"}
         </div>
+        <NodeOps traffic={traffic} />
       </div>
     )
   }
@@ -105,6 +147,7 @@ function MemberCard({ member, own, error, onConnect }: {
         {member.address ?? "unknown address"}
       </div>
       <div className="font-mono text-xs text-muted-foreground">{shortOrigin(member.originId)}</div>
+      <NodeOps traffic={traffic} />
       <div className="mt-1 flex justify-center">
         {reporting && member.status ? (
           <StatusBadge status={member.status} />
@@ -128,7 +171,9 @@ function MemberCard({ member, own, error, onConnect }: {
 /**
  * The mesh as a graph: the members on a circle, one line for each pair with
  * links, one half for each direction. The read replicas sit beyond their
- * primary, joined by a thin dotted line.
+ * primary, joined by a thin dotted line. Dots move along each line from the
+ * sender to the receiver (`MeshFlow`), one lane for each direction, and the
+ * labels give the rates in text.
  */
 export function MeshGraph({ view, ownKeys, memberErrors, onConnect }: MeshGraphProps) {
   const members = [...view.members].sort((x, y) => (x.address ?? x.id).localeCompare(y.address ?? y.id))
@@ -144,6 +189,32 @@ export function MeshGraph({ view, ownKeys, memberErrors, onConnect }: MeshGraphP
     list.map((replica, i) => ({ replica, primaryId, point: replicaPoint(at.get(primaryId)!, i, list.length) })))
   const pairs = pairsOf(view.mesh.edges).filter(({ a, b }) => at.has(a) && at.has(b))
   const isOwn = (m: MeshMember) => m.reportKey !== undefined && ownKeys.has(m.reportKey)
+  const reportByKey = new Map(view.reports.map((r) => [r.key, r]))
+  const reportOf = (id: string): ConnectionReport | undefined => {
+    const member = view.mesh.members.find((m) => m.id === id)
+    return member?.reportKey !== undefined ? reportByKey.get(member.reportKey) : undefined
+  }
+  const nameOf = (id: string) => view.mesh.members.find((m) => m.id === id)?.address ?? id
+  const lane = (from: string, to: string, edge: MeshEdge | undefined, back: MeshEdge | undefined) => {
+    const sender = reportOf(from)
+    const perSec = laneRate(sender, edge, reportOf(to), back)
+    const tone = linkTone(edge?.link ?? back?.link)
+    const held = Boolean(sender?.node.flow.holding)
+    return { perSec, held, tone, flow: tone === "up" || tone === "syncing" ? flowOf(perSec, "frames", held) : undefined }
+  }
+  const replicaFlows = placedReplicas.map(({ replica, primaryId, point }) => {
+    const perSec = replicaRate(reportOf(primaryId), replica, replica.reportKey ? reportByKey.get(replica.reportKey) : undefined)
+    return { replica, primaryId, point, perSec, flow: flowOf(perSec, "bytes") }
+  })
+  const lanes: FlowLane[] = [
+    ...pairs.flatMap(({ a, b, ab, ba }) => ([[a, b, ab, ba], [b, a, ba, ab]] as const).map(([from, to, edge, back]): FlowLane => {
+      const { flow, held, tone } = lane(from, to, edge, back)
+      const flowTone = held ? "hold" : tone === "syncing" ? "syncing" : "up"
+      return { key: `${from}>${to}`, from: at.get(from)!, to: at.get(to)!, flow, tone: flowTone, side: 1 }
+    })),
+    ...replicaFlows.map(({ replica, primaryId, point, flow }): FlowLane =>
+      ({ key: `${primaryId}>${replica.id}`, from: at.get(primaryId)!, to: point, flow, tone: "up", side: 0 })),
+  ]
   return (
     <div className={cn("relative w-full", withReplicas ? "h-[600px]" : "h-[420px]")} data-testid="mesh-graph">
       <svg aria-hidden className="absolute inset-0 w-full h-full" preserveAspectRatio="none" viewBox="0 0 100 100">
@@ -187,21 +258,43 @@ export function MeshGraph({ view, ownKeys, memberErrors, onConnect }: MeshGraphP
           )
         })}
       </svg>
+      <MeshFlow lanes={lanes} />
+      {replicaFlows.map(({ replica, primaryId, point, perSec }) => {
+        if (perSec === undefined) return null
+        const from = at.get(primaryId)!
+        return (
+          <span
+            className="absolute -translate-x-1/2 -translate-y-1/2 px-2 rounded-full border border-input bg-white dark:bg-tw-dark-primary
+              text-[11px] font-mono whitespace-nowrap text-muted-foreground"
+            data-testid="replica-rate"
+            key={`rate-${replica.id}`}
+            style={{ left: `${(from.x + point.x) / 2}%`, top: `${(from.y + point.y) / 2}%` }}
+            title={`${nameOf(primaryId)} sends ${rateWords(perSec, "bytes")} to its read replica ${replica.address ?? replica.id}`}
+          >
+            {fmtRate(perSec, "B/s")}
+          </span>
+        )
+      })}
       {pairs.flatMap(({ a, b, ab, ba }) => [[a, b, ab], [b, a, ba]] as const).map(([from, to, edge]) => {
         if (!edge) return null
         const pf = at.get(from)!
         const pt = at.get(to)!
         const tone = linkTone(edge.link)
+        const { perSec, held } = lane(from, to, edge, undefined)
+        const words = `${nameOf(from)} sends ${rateWords(perSec, "frames")} to ${nameOf(to)}`
         return (
           <span
             className={cn(
               "absolute -translate-x-1/2 -translate-y-1/2 px-2 rounded-full border text-[11px] font-mono whitespace-nowrap",
-              LABEL[tone],
+              held && edge.link.up ? HOLD_LABEL : LABEL[tone],
             )}
+            data-testid="link-label"
             key={`${from}-${to}`}
             style={{ left: `${pf.x + (pt.x - pf.x) * 0.3}%`, top: `${pf.y + (pt.y - pf.y) * 0.3}%` }}
+            title={`${words}${held ? "; flow control holds its client writes" : ""}`}
           >
-            {linkLabel(edge.link)}
+            {linkLabel(edge.link, perSec, held)}
+            <span className="sr-only">: {words}</span>
           </span>
         )
       })}
@@ -216,6 +309,7 @@ export function MeshGraph({ view, ownKeys, memberErrors, onConnect }: MeshGraphP
             member={member}
             onConnect={onConnect}
             own={isOwn(member)}
+            traffic={reportOf(member.id)?.traffic}
           />
         </div>
       ))}
@@ -225,7 +319,7 @@ export function MeshGraph({ view, ownKeys, memberErrors, onConnect }: MeshGraphP
           key={replica.id}
           style={{ left: `${point.x}%`, top: `${point.y}%` }}
         >
-          <MemberCard member={replica} own={isOwn(replica)} />
+          <MemberCard member={replica} own={isOwn(replica)} traffic={reportOf(replica.id)?.traffic} />
         </div>
       ))}
     </div>
@@ -254,12 +348,21 @@ export function MeshLegend() {
       {item("down", "link down")}
       {item("none", "no report (node not connected)")}
       <span className="inline-flex items-center gap-1">
+        <svg aria-hidden height="6" width="22">
+          <line className="stroke-orange-500" strokeWidth={3} x1="0" x2="22" y1="3" y2="3" />
+        </svg>
+        flow hold (writes wait)
+      </span>
+      <span className="inline-flex items-center gap-1">
         <svg aria-hidden height="4" width="22">
           <line className="stroke-muted-foreground" strokeDasharray="1 3" strokeWidth={2} x1="0" x2="22" y1="2" y2="2" />
         </svg>
         read replica
       </span>
-      <span>Each half of a line is the link that the node next to it reports. Label: apply lag · frames without ACK.</span>
+      <span>
+        Each half of a line is the link that the node next to it reports. Dots move from the sender to the receiver: more
+        and faster dots, more frames per second. Label: frames per second sent · apply lag · frames without ACK.
+      </span>
     </div>
   )
 }

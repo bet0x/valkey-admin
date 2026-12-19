@@ -1,0 +1,54 @@
+import { describe, expect, it } from "vitest"
+import { flowOf, fmtRate, laneRate, MAX_PARTICLES, rateWords, replicaRate } from "./mm-model"
+import type { MeshEdge, MeshMember, MultimasterLink } from "@common/src/multimaster.ts"
+import type { ConnectionReport } from "@/state/valkey-features/multimaster/multimasterSelectors"
+
+const link = (address: string, rxFrames = 0) => ({ address, up: true, rxFrames }) as MultimasterLink
+const edge = (from: string, to: string, l: MultimasterLink): MeshEdge => ({ from, to, link: l })
+const report = (links: Record<string, { txPerSec?: number; rxPerSec?: number }>, replicas = {}, fromPrimary?: number) =>
+  ({
+    traffic: { ops: [], rates: { seconds: 1, links, replicas, ...(fromPrimary !== undefined && { fromPrimary }) } },
+  }) as unknown as ConnectionReport
+
+describe("flowOf", () => {
+  it("has no particles when idle or not known", () => {
+    expect(flowOf(undefined, "frames")).toBeUndefined()
+    expect(flowOf(0, "frames")).toBeUndefined()
+  })
+
+  it("adds two particles for each tenfold of the rate, up to MAX_PARTICLES, and moves faster", () => {
+    const levels = [1, 10, 100, 1_000, 10_000, 1_000_000].map((n) => flowOf(n, "frames")!)
+    expect(levels.map((f) => f.particles)).toEqual([1, 3, 5, 7, MAX_PARTICLES, MAX_PARTICLES])
+    for (let i = 1; i < 5; i++) expect(levels[i].speed).toBeGreaterThan(levels[i - 1].speed)
+    expect(flowOf(64_000, "bytes")).toEqual(flowOf(1_000, "frames"))
+  })
+
+  it("slows a held lane to a third", () => {
+    expect(flowOf(1_000, "frames", true)!.speed).toBeCloseTo(flowOf(1_000, "frames")!.speed / 3)
+  })
+})
+
+describe("rates", () => {
+  it("formats rates short, and in words for screen readers", () => {
+    expect(fmtRate(5_123, "f/s")).toBe("5.1K f/s")
+    expect(fmtRate(0.25, "f/s")).toBe("0.3 f/s")
+    expect(fmtRate(undefined, "B/s")).toBe("—")
+    expect(rateWords(5_123.4, "frames")).toBe("5,123 frames per second")
+    expect(rateWords(undefined, "bytes")).toBe("no bytes per second yet")
+  })
+
+  it("takes the frames of a lane from the sender, else from the receiver when it counts them", () => {
+    const ab = edge("a", "b", link("b:1"))
+    const ba = edge("b", "a", link("a:1", 10))
+    expect(laneRate(report({ "b:1": { txPerSec: 7 } }), ab, undefined, undefined)).toBe(7)
+    expect(laneRate(undefined, undefined, report({ "a:1": { rxPerSec: 3 } }), ba)).toBe(3)
+    expect(laneRate(undefined, undefined, report({ "a:1": { rxPerSec: 0 } }), edge("b", "a", link("a:1", 0)))).toBeUndefined()
+  })
+
+  it("takes the bytes to a replica from the primary, else from the replica", () => {
+    const replica = { id: "r", kind: "replica", address: "replica:6379", addresses: ["10.0.0.5:6379"] } as MeshMember
+    expect(replicaRate(report({}, { "10.0.0.5:6379": 900 }), replica, report({}, {}, 5))).toBe(900)
+    expect(replicaRate(undefined, replica, report({}, {}, 5))).toBe(5)
+    expect(replicaRate(undefined, replica, undefined)).toBeUndefined()
+  })
+})

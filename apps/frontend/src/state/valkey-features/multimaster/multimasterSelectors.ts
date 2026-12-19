@@ -5,7 +5,7 @@ import {
   type DigestAgreement, type Mesh, type MeshMember, type MeshReport, type MultimasterAlert, type MultimasterNodeKind,
   type MultimasterNodeReport, type MultimasterSeverity
 } from "@common/src/multimaster.ts"
-import type { MultimasterConnectionEntry, MultimasterHistoryEntry, MultimasterState } from "./multimasterSlice"
+import type { MultimasterConnectionEntry, MultimasterHistoryEntry, MultimasterState, NodeTraffic } from "./multimasterSlice"
 import type { ValkeyConnectionsState } from "@/state/valkey-features/connection/connectionSlice"
 
 type StateWithMultimaster = {
@@ -17,6 +17,8 @@ type StateWithMultimaster = {
 export interface ConnectionReport extends MeshReport {
   connectionId: string
   nodeId: string
+  /** The live traffic of the node over the last reads of the connection. */
+  traffic?: NodeTraffic
 }
 
 /**
@@ -77,6 +79,7 @@ export const reportsOf = (connectionId: string, entry: MultimasterConnectionEntr
       node: report.multimaster,
       configs: report.configs ?? null,
       ...(entry?.trends?.[report.nodeId] && { trend: entry.trends[report.nodeId] }),
+      ...(entry?.traffic?.[report.nodeId] && { traffic: entry.traffic[report.nodeId] }),
     }]
     : []))
 

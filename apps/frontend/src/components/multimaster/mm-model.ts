@@ -8,6 +8,61 @@ import type { ConnectionReport, MeshView } from "@/state/valkey-features/multima
 const numberFormat = new Intl.NumberFormat("en")
 
 export const fmtNumber = (n: number | undefined) => (n === undefined ? "—" : numberFormat.format(n))
+
+const compactFormat = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 })
+
+/** A rate in short form: `5.1k f/s`, `1.2M B/s`, `40k ops/s`. */
+export const fmtRate = (n: number | undefined, unit: "f/s" | "B/s" | "ops/s") =>
+  n === undefined ? "—" : `${compactFormat.format(n < 10 ? Math.round(n * 10) / 10 : Math.round(n))} ${unit}`
+
+/** What a rate means in words, for screen readers and titles. */
+export const rateWords = (n: number | undefined, unit: "frames" | "bytes" | "operations") =>
+  n === undefined ? `no ${unit} per second yet` : `${numberFormat.format(Math.round(n))} ${unit} per second`
+
+/** The particles on one lane of the graph: how many at once, and how fast they move, in lane lengths per second. */
+export interface Flow {
+  particles: number
+  speed: number
+}
+
+/** At most this many particles on one lane. */
+export const MAX_PARTICLES = 8
+
+/**
+ * The particles of a lane for a rate: none when idle or not known, two more
+ * for each tenfold of the rate (up to `MAX_PARTICLES`), and faster with the
+ * rate. Bytes count as frames of 64 bytes. A held lane (flow control) moves
+ * at a third of the speed.
+ */
+export const flowOf = (perSec: number | undefined, unit: "frames" | "bytes", held = false): Flow | undefined => {
+  if (perSec === undefined || !(perSec > 0)) return undefined
+  const level = Math.max(0, Math.log10(unit === "bytes" ? perSec / 64 : perSec))
+  const particles = Math.min(MAX_PARTICLES, 1 + Math.floor(level * 2))
+  const speed = Math.min(1.2, 0.25 + 0.2 * level) * (held ? 1 / 3 : 1)
+  return { particles, speed }
+}
+
+/**
+ * The frames per second from the member of `edge.from` to the member of
+ * `edge.to`: `replay_tx_frames` of the sender, else `replay_rx_frames` of the
+ * receiver when it counts them.
+ */
+export const laneRate = (sender: ConnectionReport | undefined, edge: MeshEdge | undefined,
+  receiver: ConnectionReport | undefined, back: MeshEdge | undefined): number | undefined => {
+  if (sender && edge) return sender.traffic?.rates?.links[edge.link.address]?.txPerSec
+  if (receiver && back && (back.link.rxFrames ?? 0) > 0) return receiver.traffic?.rates?.links[back.link.address]?.rxPerSec
+  return undefined
+}
+
+/**
+ * The bytes per second from a primary to its read replica: the `slave<n>`
+ * offset on the primary, else `slave_repl_offset` on the replica.
+ */
+export const replicaRate = (primary: ConnectionReport | undefined, replica: MeshMember, own: ConnectionReport | undefined) => {
+  const lines = primary?.traffic?.rates?.replicas ?? {}
+  const address = [replica.address, ...replica.addresses].find((a) => a !== undefined && a in lines)
+  return address !== undefined ? lines[address] : own?.traffic?.rates?.fromPrimary
+}
 export const fmtMs = (n: number | undefined) => (n === undefined ? "—" : `${numberFormat.format(n)} ms`)
 /** µs as ms with 2 decimals. */
 export const fmtUsAsMs = (n: number | undefined) => (n === undefined ? "—" : `${(n / 1000).toFixed(2)} ms`)

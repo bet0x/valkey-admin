@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { configureStore } from "@reduxjs/toolkit"
-import { CONNECTED, MULTIMASTER_BACKGROUND_POLL_INTERVAL_MS, MULTIMASTER_POLL_INTERVAL_MS, VALKEY } from "@common/src/constants"
+import {
+  CONNECTED, MULTIMASTER_BACKGROUND_POLL_INTERVAL_MS, MULTIMASTER_LIVE_POLL_INTERVAL_MS, MULTIMASTER_POLL_INTERVAL_MS, VALKEY
+} from "@common/src/constants"
 import { multimasterEpics } from "./multimasterEpics"
 import { rxjsMiddleware } from "@/state/middleware/rxjsMiddleware/rxjsMiddleware"
 import connectionReducer, { standaloneConnectFulfilled } from "@/state/valkey-features/connection/connectionSlice"
@@ -53,15 +55,25 @@ describe("multimaster epics", () => {
     expect(requests(PLAIN)).toBe(1)
   })
 
-  it("polls the multi-master connections every 30 s, and every 5 s while a page is open", () => {
+  it("polls the multi-master connections every 30 s, every second while a page is open, every 5 s while it is hidden", () => {
     vi.advanceTimersByTime(MULTIMASTER_BACKGROUND_POLL_INTERVAL_MS)
     expect([requests(MM), requests(PLAIN)]).toEqual([1, 0])
     store.dispatch(multimasterPageOpened({ connectionId: MM }))
-    vi.advanceTimersByTime(MULTIMASTER_POLL_INTERVAL_MS * 3)
+    vi.advanceTimersByTime(MULTIMASTER_LIVE_POLL_INTERVAL_MS * 3)
     expect(requests(MM)).toBe(4)
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden")
+    document.dispatchEvent(new Event("visibilitychange"))
+    vi.advanceTimersByTime(MULTIMASTER_POLL_INTERVAL_MS - 1)
+    expect(requests(MM)).toBe(4)
+    vi.advanceTimersByTime(1)
+    expect(requests(MM)).toBe(5)
+    visibility.mockRestore()
+    document.dispatchEvent(new Event("visibilitychange"))
+    vi.advanceTimersByTime(MULTIMASTER_LIVE_POLL_INTERVAL_MS)
+    expect(requests(MM)).toBe(6)
     store.dispatch(multimasterPageClosed())
     vi.advanceTimersByTime(MULTIMASTER_POLL_INTERVAL_MS * 3)
-    expect(requests(MM)).toBe(4)
+    expect(requests(MM)).toBe(6)
     expect(requests(PLAIN)).toBe(0)
   })
 })

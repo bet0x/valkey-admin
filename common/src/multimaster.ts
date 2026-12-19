@@ -183,6 +183,8 @@ export interface MultimasterNode {
   primary?: MultimasterPrimary
   /** `master_repl_offset`: the replication offset of the node. */
   replOffset?: number
+  /** `instantaneous_ops_per_sec` of INFO stats, when the read has that section. */
+  opsPerSec?: number
   status: string
   severity: MultimasterSeverity
   ready: boolean
@@ -476,6 +478,7 @@ export const multimasterFromFields = (fields: Record<string, string>): Multimast
     role: text(fields.role),
     ...(primary && { primary }),
     replOffset: num("master_repl_offset"),
+    opsPerSec: num("instantaneous_ops_per_sec"),
     status,
     severity: statusSeverity(status),
     ready: flag(fields.mm_ready),
@@ -571,8 +574,59 @@ export const parseMultimasterInfo = (info: string): MultimasterNode | undefined 
 /** Whether INFO fields come from a member of a mesh or a plain replica of a member (see `multimasterKindOf`). */
 export const isMultimasterInfo = (fields: Record<string, string>): boolean => multimasterKindOf(fields) !== undefined
 
-/** The INFO sections that the multi-master views read. */
-export const MULTIMASTER_INFO_SECTIONS = ["replication", "multimaster"] as const
+/** The INFO sections that the multi-master views read (stats: `instantaneous_ops_per_sec` of the node). */
+export const MULTIMASTER_INFO_SECTIONS = ["replication", "multimaster", "stats"] as const
+
+/** Frames per second on one peer link, from two reads of its `master_<n>` line. */
+export interface LinkRate {
+  /** Frames that the node sends to the peer (`replay_tx_frames`). */
+  txPerSec?: number
+  /** Frames that the node gets from the peer (`replay_rx_frames`). */
+  rxPerSec?: number
+}
+
+/** The traffic of a node between two reads. Undefined values: no rate (first read, a counter reset). */
+export interface NodeRates {
+  /** Seconds between the two reads. */
+  seconds: number
+  /** The rate of each peer link, by the address of the link. A link that is not up has 0. */
+  links: Record<string, LinkRate>
+  /** Bytes per second of the stream to each replica (the `offset` of its `slave<n>` line), by replica address. */
+  replicas: Record<string, number | undefined>
+  /** On a read replica: bytes per second that it gets from its primary (`slave_repl_offset`). */
+  fromPrimary?: number
+}
+
+/** A counter delta per second. Undefined on the first read, when a value is missing, or after a reset (the counter went down). */
+export const ratePerSecond = (before: number | undefined, after: number | undefined, seconds: number): number | undefined =>
+  before === undefined || after === undefined || !(seconds > 0) || after < before ? undefined : (after - before) / seconds
+
+/**
+ * The traffic of a node from two reads `elapsedMs` apart: frames per second
+ * on each peer link (`replay_tx_frames`, `replay_rx_frames`) and bytes per
+ * second to each replica (`slave<n>` offset). Undefined on the first read. A
+ * link that is not up has a rate of 0: no frames move on it.
+ */
+export const nodeRates = (previous: MultimasterNode | undefined, next: MultimasterNode, elapsedMs: number): NodeRates | undefined => {
+  const seconds = elapsedMs / 1000
+  if (!previous || !(seconds > 0)) return undefined
+  const links: Record<string, LinkRate> = {}
+  for (const link of next.links) {
+    const before = previous.links.find((l) => l.address === link.address)
+    links[link.address] = link.up
+      ? { txPerSec: ratePerSecond(before?.txFrames, link.txFrames, seconds), rxPerSec: ratePerSecond(before?.rxFrames, link.rxFrames, seconds) }
+      : { txPerSec: 0, rxPerSec: 0 }
+  }
+  const replicas: Record<string, number | undefined> = {}
+  for (const replica of next.replicas) {
+    const before = previous.replicas.find((r) => r.address === replica.address)
+    replicas[replica.address] = replica.state === "online" ? ratePerSecond(before?.offset, replica.offset, seconds) : 0
+  }
+  const fromPrimary = next.kind === "replica" && next.primary
+    ? next.primary.up ? ratePerSecond(previous.primary?.replicaOffset, next.primary.replicaOffset, seconds) : 0
+    : undefined
+  return { seconds, links, replicas, ...(fromPrimary !== undefined && { fromPrimary }) }
+}
 
 /** One multi-master config, with the text of `valkey.conf`. */
 export interface MultimasterConfigSpec {
@@ -709,8 +763,13 @@ export const CLOCK_SKEW_WARN_US = 1_000_000
 export const ORIGIN_SILENT_SECONDS = 60
 /** A counter alert (dropped frames, stream tag conflicts) stays this long after the counter grew. */
 export const COUNTER_ALERT_WINDOW_MS = 60_000
-/** `mm_mesh_closed:0` must hold for this many reads before the `gc_by_age_only` alert: it is 0 for a moment after a load. */
+/**
+ * `mm_mesh_closed:0` must hold for this many reads, and for `MESH_OPEN_MS`,
+ * before the `gc_by_age_only` alert: it is 0 for a moment after a load. The
+ * reads are 1 s apart while the Multi-Master page is open, 30 s apart else.
+ */
 export const MESH_OPEN_READS = 3
+export const MESH_OPEN_MS = 10_000
 
 /**
  * What changed between the reads of one node: the counters that alerts use
@@ -728,6 +787,8 @@ export interface MultimasterTrend {
   streamTagConflictsGrowth?: { at: number; by: number }
   /** Reads in a row with `mm_mesh_closed:0`. */
   meshOpenReads: number
+  /** Epoch ms of the first of these reads. */
+  meshOpenSince?: number
 }
 
 const growth = (before: number | undefined, now: number, at: number, last?: { at: number; by: number }) =>
@@ -746,6 +807,7 @@ export const nextTrend = (previous: MultimasterTrend | undefined, node: Multimas
     ...(dropped && { framesDroppedGrowth: dropped }),
     ...(tags && { streamTagConflictsGrowth: tags }),
     meshOpenReads: node.meshClosed === false ? (previous?.meshOpenReads ?? 0) + 1 : 0,
+    ...(node.meshClosed === false && { meshOpenSince: previous?.meshOpenReads ? previous.meshOpenSince ?? at : at }),
   }
 }
 
@@ -898,7 +960,8 @@ export const multimasterAlerts = (
   for (const link of older) {
     add({ code: "mixed_versions", severity: "info", message: `Peer ${link.address} does not support: ${link.unsupported.join(", ")} (an older version).`, peer: link.address })
   }
-  if (node.meshClosed === false && (trend?.meshOpenReads ?? 0) >= MESH_OPEN_READS && node.peersConfigured > 0 && node.kind === "member") {
+  const meshOpenLong = (trend?.meshOpenReads ?? 0) >= MESH_OPEN_READS && trend!.at - (trend!.meshOpenSince ?? trend!.at) >= MESH_OPEN_MS
+  if (node.meshClosed === false && meshOpenLong && node.peersConfigured > 0 && node.kind === "member") {
     add({
       code: "gc_by_age_only",
       severity: "info",

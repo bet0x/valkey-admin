@@ -62,7 +62,17 @@ const ANNOUNCE_CONFIGS = ["replica-announce-ip", "replica-announce-port"] as con
 
 type Resolve = (host: string) => Promise<string[]>
 
-const resolveHost: Resolve = async (host) => (await lookup(host, { all: true })).map(({ address }) => address)
+/** How long a resolved host stays in the cache: the Multi-Master page reads each node every second. */
+const RESOLVE_TTL_MS = 30_000
+const resolved = new Map<string, { at: number; ips: string[] }>()
+
+const resolveHost: Resolve = async (host) => {
+  const hit = resolved.get(host)
+  if (hit && Date.now() - hit.at < RESOLVE_TTL_MS) return hit.ips
+  const ips = (await lookup(host, { all: true })).map(({ address }) => address)
+  resolved.set(host, { at: Date.now(), ips })
+  return ips
+}
 
 /**
  * The other `host:port` forms of a node: the IPs of its host, and its

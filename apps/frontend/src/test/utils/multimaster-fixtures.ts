@@ -51,3 +51,22 @@ export const demoPayload = (name: DemoNode, configs: Record<string, string> = {}
     }],
   }
 }
+
+/**
+ * A later read of a demo node: `seconds` later, with each peer link
+ * `framesPerSec` frames further, each replica `bytesPerSec` bytes further,
+ * and `opsPerSec` ops per second.
+ */
+export const demoLaterPayload = (
+  name: DemoNode, seconds: number, { framesPerSec = 5000, bytesPerSec = 1_000_000, opsPerSec = 40_000 } = {},
+  configs: Record<string, string> = {},
+): MultimasterPayload => {
+  const payload = demoPayload(name, configs, 1_000 + seconds * 1_000)
+  const node = payload.nodes[0].multimaster
+  if (!node) return payload
+  node.opsPerSec = opsPerSec
+  node.links = node.links.map((l) => ({ ...l, txFrames: (l.txFrames ?? 0) + framesPerSec * seconds }))
+  node.replicas = node.replicas.map((r) => ({ ...r, offset: (r.offset ?? 0) + bytesPerSec * seconds }))
+  if (node.primary) node.primary = { ...node.primary, replicaOffset: (node.primary.replicaOffset ?? 0) + bytesPerSec * seconds }
+  return payload
+}

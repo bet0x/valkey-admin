@@ -1,6 +1,8 @@
-import { merge, of, timer } from "rxjs"
+import { fromEvent, merge, of, timer } from "rxjs"
 import { distinctUntilChanged, ignoreElements, map, switchMap, tap } from "rxjs/operators"
-import { CONNECTED, MULTIMASTER_BACKGROUND_POLL_INTERVAL_MS, MULTIMASTER_POLL_INTERVAL_MS, VALKEY } from "@common/src/constants.ts"
+import {
+  CONNECTED, MULTIMASTER_BACKGROUND_POLL_INTERVAL_MS, MULTIMASTER_LIVE_POLL_INTERVAL_MS, MULTIMASTER_POLL_INTERVAL_MS, VALKEY
+} from "@common/src/constants.ts"
 import { action$, select, selectMany } from "../middleware/rxjsMiddleware/rxjsMiddleware.ts"
 import { clusterConnectFulfilled, standaloneConnectFulfilled } from "../valkey-features/connection/connectionSlice"
 import {
@@ -38,19 +40,30 @@ export const multimasterOnConnectEpic = (store: Store) =>
     ignoreElements(),
   )
 
+const pageHidden = () => typeof document !== "undefined" && document.visibilityState === "hidden"
+
+/** The poll interval: every second while a Multi-Master page is open and visible (the live traffic), else slower. */
+const pollInterval = (store: Store) => {
+  const open = ((store.getState()[VALKEY.MULTIMASTER.name] as MultimasterState).openPages ?? 0) > 0
+  if (!open) return MULTIMASTER_BACKGROUND_POLL_INTERVAL_MS
+  return pageHidden() ? MULTIMASTER_POLL_INTERVAL_MS : MULTIMASTER_LIVE_POLL_INTERVAL_MS
+}
+
 /**
- * Poll every open multi-master connection: fast while a Multi-Master page is
- * open, slow in the background. A connection that is not multi-master is read
+ * Poll every open multi-master connection: every second while a Multi-Master
+ * page is open and the tab is visible, every 5 s while the tab is hidden, and
+ * every 30 s in the background. A connection that is not multi-master is read
  * only when it connects and when its Multi-Master page opens.
  */
 export const multimasterPollingEpic = (store: Store) =>
-  merge(of(null), action$.pipe(selectMany(multimasterPageOpened, multimasterPageClosed))).pipe(
-    map(() => ((store.getState()[VALKEY.MULTIMASTER.name] as MultimasterState).openPages ?? 0) > 0),
+  merge(
+    of(null),
+    action$.pipe(selectMany(multimasterPageOpened, multimasterPageClosed)),
+    typeof document === "undefined" ? of(null) : fromEvent(document, "visibilitychange"),
+  ).pipe(
+    map(() => pollInterval(store)),
     distinctUntilChanged(),
-    switchMap((open) => {
-      const every = open ? MULTIMASTER_POLL_INTERVAL_MS : MULTIMASTER_BACKGROUND_POLL_INTERVAL_MS
-      return timer(every, every)
-    }),
+    switchMap((every) => timer(every, every)),
     tap(() => {
       const state = store.getState()
       const entries = (state[VALKEY.MULTIMASTER.name] as MultimasterState).connections

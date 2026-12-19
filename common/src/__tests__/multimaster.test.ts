@@ -5,6 +5,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import {
   COUNTER_ALERT_WINDOW_MS,
+  MESH_OPEN_MS,
   MESH_OPEN_READS,
   buildMeshes,
   digestAgreement,
@@ -12,6 +13,8 @@ import {
   isMultimasterInfo,
   meshAlerts,
   multimasterKindOf,
+  nodeRates,
+  ratePerSecond,
   multimasterHistoryValues,
   multimasterAlerts,
   multimasterFromFields,
@@ -261,6 +264,58 @@ describe("multimasterKindOf", () => {
   })
 })
 
+describe("nodeRates", () => {
+  const withCounters = (base: MultimasterNode, tx: number, rx: number, offset: number): MultimasterNode => ({
+    ...base,
+    links: base.links.map((l) => ({ ...l, txFrames: tx, rxFrames: rx })),
+    replicas: base.replicas.map((r) => ({ ...r, offset })),
+  })
+  const mm1 = node("demo-mm1")
+
+  it("gives the frames per second of each link and the bytes per second to each replica", () => {
+    const rates = nodeRates(withCounters(mm1, 1000, 10, 5000), withCounters(mm1, 3000, 30, 9000), 2000)!
+    assert.strictEqual(rates.seconds, 2)
+    assert.deepStrictEqual(rates.links["10.79.20.12:6379"], { txPerSec: 1000, rxPerSec: 10 })
+    assert.deepStrictEqual(rates.replicas["10.79.20.15:6379"], 2000)
+  })
+
+  it("has no rate on the first read or with no elapsed time", () => {
+    assert.strictEqual(nodeRates(undefined, mm1, 1000), undefined)
+    assert.strictEqual(nodeRates(mm1, mm1, 0), undefined)
+  })
+
+  it("has no rate after a counter reset (a restart of the node or of the link)", () => {
+    const rates = nodeRates(withCounters(mm1, 5000, 50, 9000), withCounters(mm1, 100, 0, 100), 1000)!
+    assert.deepStrictEqual(rates.links["10.79.20.12:6379"], { txPerSec: undefined, rxPerSec: undefined })
+    assert.strictEqual(rates.replicas["10.79.20.15:6379"], undefined)
+    assert.strictEqual(ratePerSecond(10, 5, 1), undefined)
+    assert.strictEqual(ratePerSecond(undefined, 5, 1), undefined)
+    assert.strictEqual(ratePerSecond(5, 15, 2), 5)
+  })
+
+  it("gives 0 on a link that is down, and no rate for a link that was not there before", () => {
+    const down = node("link-down-7891")
+    const rates = nodeRates({ ...down, links: down.links.filter((l) => l.up) }, down, 1000)!
+    const dead = down.links.find((l) => !l.up)!
+    assert.deepStrictEqual(rates.links[dead.address], { txPerSec: 0, rxPerSec: 0 })
+    const fresh = nodeRates({ ...mm1, links: [] }, mm1, 1000)!
+    assert.deepStrictEqual(fresh.links["10.79.20.12:6379"], { txPerSec: undefined, rxPerSec: undefined })
+  })
+
+  it("gives the bytes per second that a read replica gets from its primary", () => {
+    const replica = node("demo-replica")
+    const at = (offset: number, up = true): MultimasterNode => ({ ...replica, primary: { ...replica.primary!, replicaOffset: offset, up } })
+    assert.strictEqual(nodeRates(at(1000), at(4000), 1500)!.fromPrimary, 2000)
+    assert.strictEqual(nodeRates(at(1000), at(4000, false), 1500)!.fromPrimary, 0)
+    assert.strictEqual(nodeRates(mm1, mm1, 1000)!.fromPrimary, undefined)
+  })
+
+  it("reads the ops per second of the node from INFO stats", () => {
+    assert.strictEqual(parseMultimasterInfo(`${fixture("demo-mm1")}\n# Stats\ninstantaneous_ops_per_sec:5142\n`)?.opsPerSec, 5142)
+    assert.strictEqual(mm1.opsPerSec, undefined)
+  })
+})
+
 describe("parseInfoList", () => {
   it("keeps values with colons and equal signs", () => {
     assert.deepStrictEqual({ ...parseInfoList("seed=::1:7000,addr=a=b") }, { seed: "::1:7000", addr: "a=b" })
@@ -373,16 +428,20 @@ describe("multimasterAlerts", () => {
     assert.strictEqual(nextTrend(later, n, 70_000).framesDroppedGrowth?.at, 6_000, "a restart lowers the counter: no growth")
   })
 
-  it("raises gc_by_age_only only after mm_mesh_closed:0 holds for several reads", () => {
+  it("raises gc_by_age_only only after mm_mesh_closed:0 holds for several reads and MESH_OPEN_MS", () => {
     const n = { ...node("healthy-7891"), meshClosed: false }
     let trend: MultimasterTrend | undefined
     const seen: string[][] = []
     for (let i = 0; i < MESH_OPEN_READS; i++) {
-      trend = nextTrend(trend, n, i)
+      trend = nextTrend(trend, n, i * MESH_OPEN_MS)
       seen.push(codes2(n, trend))
     }
     assert.deepStrictEqual(seen, [...Array(MESH_OPEN_READS - 1).fill([]), ["info:gc_by_age_only"]])
     assert.strictEqual(nextTrend(trend, { ...n, meshClosed: true }, 9).meshOpenReads, 0)
+    let fast: MultimasterTrend | undefined
+    for (let i = 0; i <= MESH_OPEN_READS * 2; i++) fast = nextTrend(fast, n, 1_000 * i)
+    assert.deepStrictEqual(codes2(n, fast), [], "reads 1 s apart: not yet")
+    assert.deepStrictEqual(codes2(n, nextTrend(fast, n, 1_000 + MESH_OPEN_MS)), ["info:gc_by_age_only"])
     assert.deepStrictEqual(codes2(n, undefined), [], "one read cannot tell")
   })
 })

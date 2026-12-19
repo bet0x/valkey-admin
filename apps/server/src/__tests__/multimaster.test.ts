@@ -51,7 +51,7 @@ describe("multimasterRequested", () => {
     const [message] = await run(owner, client)
     assert.strictEqual(message.type, VALKEY.MULTIMASTER.multimasterFulfilled)
     assert.deepStrictEqual(calls.map((c) => c.args), [
-      ["INFO", "replication", "multimaster"],
+      ["INFO", "replication", "multimaster", "stats"],
       ["CONFIG", "GET", ...MULTIMASTER_CONFIG_NAMES, "replica-announce-ip", "replica-announce-port"],
     ])
     const [node] = message.payload.nodes
