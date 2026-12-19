@@ -725,7 +725,7 @@ export const MULTIMASTER_CONFIGS: readonly MultimasterConfigSpec[] = [
   {
     name: "multi-master-origin-id",
     description: "Origin id of this node in the replay frames. Each node must have a different id. "
-      + "Not set: the id of the RDB file, else a new random id, kept in mm-node.local.",
+      + "Not set: the id of the RDB file or of the AOF base, else a new random id, kept in the next RDB or AOF base.",
     scope: "per-node",
   },
   {

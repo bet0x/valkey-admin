@@ -145,7 +145,7 @@ describe("Multi-Master page", () => {
     expect(row).toHaveTextContent("per node")
     expect(row).not.toHaveTextContent("equal")
     expect(within(row).getAllByTestId("origin-source").map((e) => e.textContent)).toEqual([
-      "generated (kept in mm-node.local and the RDB or AOF base)", "set in config",
+      "generated (kept in the RDB or AOF base)", "set in config",
     ])
     expect(within(row).getAllByTestId("origin-hint")).toHaveLength(1)
     expect(within(row).getAllByRole("button", { name: /Copy the origin id/ })).toHaveLength(2)

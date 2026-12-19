@@ -47,7 +47,7 @@ function OriginIdCell({ report }: { report: ConnectionReport }) {
       <span className="font-sans text-xs text-muted-foreground" data-testid="origin-source">
         {configured === undefined ? "source unknown"
           : configured !== "" ? "set in config"
-            : "generated (kept in mm-node.local and the RDB or AOF base)"}
+            : "generated (kept in the RDB or AOF base)"}
       </span>
       {noBase && (
         <span className="flex gap-1 font-sans text-xs text-sky-700 dark:text-sky-400" data-testid="origin-hint">
