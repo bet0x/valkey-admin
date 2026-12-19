@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react"
 import { useSelector } from "react-redux"
 import { LayoutDashboard, Search } from "lucide-react"
-import { useParams } from "react-router"
+import { Link, useParams } from "react-router"
 import { formatBytes } from "@common/src/bytes-conversion"
 import { Database } from "lucide-react"
 import { accordionDescriptions } from "@common/src/dashboard-metrics"
@@ -9,6 +9,7 @@ import { singleMetricDescriptions } from "@common/src/dashboard-metrics"
 import { calculateHitRatio } from "@common/src/cache-hit-ratio"
 import { TooltipProvider } from "@radix-ui/react-tooltip"
 import { truncateText } from "@common/src/truncate-text"
+import { multimasterAlerts, pendingFramesOf, type MultimasterNode } from "@common/src/multimaster"
 import { AppHeader } from "../ui/app-header"
 import Accordion from "../ui/accordion"
 import CpuMemoryUsage from "./cpu-memory-usage"
@@ -19,6 +20,8 @@ import RouteContainer from "../ui/route-container"
 import { DashboardSkeleton } from "./dashboard-skeleton"
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert"
 import { CollectorAccessNotice } from "../ui/collector-access-notice"
+import { StatusBadge } from "../multimaster/mm-ui"
+import { fmtMs, fmtNumber } from "../multimaster/mm-model"
 import { selectData, selectMetricsStarting, selectError } from "@/state/valkey-features/info/infoSelectors.ts"
 import { useAppDispatch } from "@/hooks/hooks"
 import { updateData } from "@/state/valkey-features/info/infoSlice"
@@ -26,6 +29,12 @@ import { nodeDataKey } from "@/state/valkey-features/node-data-key"
 import { selectCluster } from "@/state/valkey-features/cluster/clusterSelectors"
 import { selectFeatureAccess } from "@/state/valkey-features/collectorAccess/collectorAccessSlice"
 import { useCollectorAccess } from "@/hooks/useCollectorAccess"
+
+/** The INFO multimaster fields of the Multi-Master Metrics accordion. */
+const MULTIMASTER_DASHBOARD_FIELDS = [
+  "mm_peers_connected", "mm_peers_configured", "mm_pending_frames", "mm_diverged_origins", "mm_divergence_detected",
+  "mm_flow_holding", "mm_flow_link_lag_ms", "mm_clock_skew_us", "mm_ops_entries", "mvcc_key_clock_entries", "rreplay_stale_relayed",
+]
 
 export function Dashboard() {
   const dispatch = useAppDispatch()
@@ -111,6 +120,20 @@ export function Dashboard() {
     number_of_functions: infoData.number_of_functions,
   }
 
+  // A multi-master node has a Multimaster section in its INFO; a plain Valkey has none, and shows nothing of this.
+  const multimaster = (infoData as { multimaster?: MultimasterNode | null }).multimaster ?? undefined
+  const multimasterAlertCount = multimaster
+    ? multimasterAlerts(multimaster).filter((a) => a.severity !== "info").length
+    : 0
+  const maxApplyLag = multimaster?.links.reduce<number | undefined>(
+    (max, link) => (link.replayLagMs === undefined ? max : Math.max(max ?? 0, link.replayLagMs)), undefined)
+  const multimasterPath = clusterId ? `/${clusterId}/${id}/multimaster` : `/${id}/multimaster`
+  const multimasterMetrics = multimaster
+    ? Object.fromEntries(MULTIMASTER_DASHBOARD_FIELDS
+      .filter((field) => !(field === "mm_pending_frames" && multimaster.status === "disabled"))
+      .map((field) => [field, multimaster.metrics[field] ?? null]))
+    : undefined
+
   const messagingMetrics = {
     pubsubshard_channels: infoData.pubsubshard_channels,
     pubsub_channels: infoData.pubsub_channels,
@@ -177,6 +200,48 @@ export function Dashboard() {
               />
             </div>
           </TooltipProvider>
+          {multimaster && (
+            <TooltipProvider>
+              <div className="flex mb-4 gap-4" data-testid="multimaster-row">
+                <StatCard
+                  className="flex-1"
+                  label="Multi-Master"
+                  tooltip={<TooltipIcon description="mm_status of this node, from INFO multimaster." size={14} />}
+                  value={(
+                    <Link aria-label="Open the Multi-Master page" to={multimasterPath}>
+                      <StatusBadge className="text-sm" status={multimaster.status} />
+                    </Link>
+                  )}
+                />
+                <StatCard
+                  className="flex-1"
+                  label="Peers connected"
+                  value={`${multimaster.peersConnected} / ${multimaster.peersConfigured}`}
+                />
+                <StatCard
+                  className="flex-1"
+                  label="Pending frames"
+                  tooltip={<TooltipIcon description="Frames sent to peers that wait for an ACK (mm_pending_frames)." size={14} />}
+                  value={fmtNumber(pendingFramesOf(multimaster))}
+                />
+                <StatCard
+                  className="flex-1"
+                  label="Max apply lag"
+                  tooltip={<TooltipIcon description="The largest replay_lag_ms of the peer links of this node." size={14} />}
+                  value={fmtMs(maxApplyLag)}
+                />
+              </div>
+            </TooltipProvider>
+          )}
+          {multimasterAlertCount > 0 && (
+            <Alert className="mb-4" variant="warning">
+              <AlertTitle>Multi-master</AlertTitle>
+              <AlertDescription>
+                This node raises {multimasterAlertCount} multi-master {multimasterAlertCount === 1 ? "alert" : "alerts"}.{" "}
+                <Link className="underline" to={multimasterPath}>Open the Multi-Master page</Link>.
+              </AlertDescription>
+            </Alert>
+          )}
           <div className="overflow-y-auto p-4 border border-input rounded-md shadow-xs">
             {/* Search or Filtering Input */}
             <div className="mb-4 relative">
@@ -231,6 +296,15 @@ export function Dashboard() {
               searchQuery={searchQuery}
               singleMetricDescriptions={singleMetricDescriptions}
               valueType="number" />
+            {multimasterMetrics && (
+              <Accordion
+                accordionDescription={accordionDescriptions.multimasterMetrics}
+                accordionItems={multimasterMetrics}
+                accordionName="Multi-Master Metrics"
+                searchQuery={searchQuery}
+                singleMetricDescriptions={singleMetricDescriptions}
+                valueType="number" />
+            )}
             <Accordion
               accordionDescription={accordionDescriptions.messagingMetrics}
               accordionItems={messagingMetrics}

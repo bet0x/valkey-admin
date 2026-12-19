@@ -15,9 +15,13 @@ import { secureStorage, PASSWORD_NOT_STORED_WARNING } from "@/utils/secureStorag
 
 interface ConnectionFormProps {
   onClose: () => void
+  /** Values to fill in, for example the peer of a multi-master mesh with the user and TLS settings of the current connection. */
+  initialDetails?: Partial<ConnectionDetails>
+  /** A note on why the form opens, shown above the fields. */
+  description?: string
 }
 
-function ConnectionForm({ onClose }: ConnectionFormProps) {
+function ConnectionForm({ onClose, initialDetails, description }: ConnectionFormProps) {
   const dispatch = useAppDispatch()
   const [connectionDetails, setConnectionDetails] = useState<ConnectionDetails>({
     host: "",
@@ -30,6 +34,7 @@ function ConnectionForm({ onClose }: ConnectionFormProps) {
     endpointType: "node" as const,
     authType: "password",
     db: 0,
+    ...initialDetails,
   })
   const [connectionId, setConnectionId] = useState<string | null>(null)
   const [discoveryId, setDiscoveryId] = useState<string | null>(null)
@@ -130,7 +135,7 @@ function ConnectionForm({ onClose }: ConnectionFormProps) {
     <ConnectionModal
       connectionDetails={connectionDetails}
       dbError={dbError}
-      description="Enter your server's host and port to connect."
+      description={description ?? "Enter your server's host and port to connect."}
       errorMessage={endpointError ?? (hasError && errorMessage ? errorMessage : undefined)}
       isConnecting={isConnecting}
       isSubmitDisabled={

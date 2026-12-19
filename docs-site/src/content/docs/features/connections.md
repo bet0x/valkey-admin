@@ -98,6 +98,10 @@ For Memorystore for Valkey instances with IAM authentication enabled, select **G
 
 Enable TLS for encrypted connections. Optionally verify the server certificate — disable verification only for self-signed certificates in development environments.
 
+## Multi-Master Nodes
+
+An open connection to a [multi-master](/features/multimaster/) node has an `MM <status>` badge next to its status, coloured by its `mm_status`: green for `ok`, yellow for a warning state such as `degraded`, red for `diverged` or `queue_full`, grey for `disabled` (a plain replica of a multi-master node). The **Connect** button of a peer on the Multi-Master page adds a connection with the credentials of the current connection.
+
 ## Next Steps
 
 - Browse keys after connecting with the [Key Browser](/features/key-browser/)

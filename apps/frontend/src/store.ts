@@ -19,6 +19,7 @@ import monitorReducer from "@/state/valkey-features/monitor/monitorSlice.ts"
 import topologyReducer from "@/state/valkey-features/topology/topologySlice.ts"
 import actionRejectedReducer from "@/state/valkey-features/errors/actionRejectedSlice.ts"
 import collectorAccessReducer from "@/state/valkey-features/collectorAccess/collectorAccessSlice.ts"
+import multimasterReducer from "@/state/valkey-features/multimaster/multimasterSlice.ts"
 
 export const store = configureStore({
   reducer: {
@@ -38,6 +39,7 @@ export const store = configureStore({
     [VALKEY.TOPOLOGY.name]: topologyReducer,
     [VALKEY.ERROR.name]: actionRejectedReducer,
     [VALKEY.COLLECTOR_ACCESS.name]: collectorAccessReducer,
+    [VALKEY.MULTIMASTER.name]: multimasterReducer,
   },
   middleware: (getDefaultMiddleware) => {
     return getDefaultMiddleware({

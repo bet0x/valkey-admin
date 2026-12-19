@@ -14,6 +14,7 @@ import { ValkeyReconnect } from "./components/ValkeyReconnect.tsx"
 import { SendCommand } from "@/components/send-command/SendCommand.tsx"
 import { ActivityView } from "@/components/activity-view/ActivityView.tsx"
 import { Connection } from "@/components/connection/Connection.tsx"
+import { Multimaster } from "@/components/multimaster/Multimaster.tsx"
 import { selectCluster } from "@/state/valkey-features/cluster/clusterSelectors"
 
 /**
@@ -55,6 +56,7 @@ export const AppRoutes = () => (
         <Route element={<SendCommand />} path="/:clusterId/:id/nodes/:nodeId/sendcommand" />
         <Route element={<KeyBrowser />} path="/:clusterId/:id/browse" />
         <Route element={<Cluster />} path="/:clusterId/:id/cluster-topology" />
+        <Route element={<Multimaster />} path="/:clusterId/:id/multimaster" />
         <Route element={<ActivityView />} path="/:clusterId/:id/activity" />
         <Route element={<Settings />} path="/:clusterId/:id/settings" />
         <Route element={<LearnMore />} path="/:clusterId/:id/learnmore" />
@@ -67,6 +69,7 @@ export const AppRoutes = () => (
         <Route element={<SendCommand />} path="/:id/sendcommand" />
         <Route element={<KeyBrowser />} path="/:id/browse" />
         <Route element={<ActivityView />} path="/:id/activity" />
+        <Route element={<Multimaster />} path="/:id/multimaster" />
         <Route element={<Settings />} path="/:id/settings" />
         <Route element={<LearnMore />} path="/:id/learnmore" />
       </Route>

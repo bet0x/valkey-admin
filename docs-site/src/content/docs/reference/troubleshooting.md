@@ -180,3 +180,35 @@ A metrics collector could not deliver its OpenTelemetry export. Collection, the 
 ---
 
 For a list of capabilities and operational caveats that aren't bugs (no built-in auth, no RBAC, mTLS, ElastiCache Serverless, etc.), see [Known Limitations](/reference/limitations/).
+
+---
+
+## The Multi-Master item is missing from the sidebar
+
+The item shows only when the current connection reads a node with a `# Multimaster` section in `INFO` (a Valkey build with multi-master). A plain Valkey has none.
+
+**Fix:** Run `INFO multimaster` in [Send Command](/features/send-command/). An empty reply means a plain Valkey build. On a multi-master build, the section exists when `active-replica` is `yes`. A Valkey user that may not run `INFO` sees no item either.
+
+---
+
+## The Multi-Master page shows peers as "not connected"
+
+The page shows the nodes that your open connections read. A peer with no open connection shows only what its peers report.
+
+**Fix:** Click **Connect** on the peer. It connects with the credentials of the current connection. When that fails, or when the browser does not keep the password, the **Add Connection** form opens with the peer filled in. See [Multi-Master](/features/multimaster/#how-valkey-admin-reads-the-mesh).
+
+---
+
+## The Multi-Master history says "No multi-master history for this node"
+
+The collector of the deployment has no `multimaster` epic, or the node is not a multi-master node for the collector.
+
+**Fix:** Add the `multimaster` epic to the collector `config.yml` (see [Metrics configuration](/configuration/metrics/#multi-master-epic)) and restart the server. The live tabs of the page do not need the collector.
+
+---
+
+## The Multi-Master page shows a "Stale origin" that never goes away
+
+A node that restarted with a new origin id leaves its old id on its peers. No link names the old id, and its age grows. It also keeps `mm_mesh_closed` at 0, so tombstones go only by `mvcc-tombstone-max-age`.
+
+**Fix:** None in Valkey Admin yet: Valkey has no command to forget an old origin. A node takes its origin id from its RDB file, so a node that restarts without an RDB file (for example with `save ""` and no AOF, or with AOF only) gets a new id. To keep the id, let the node save an RDB file, or set `multi-master-origin-id`. See [Known Limitations](/reference/limitations/#multi-master).

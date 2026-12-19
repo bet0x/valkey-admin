@@ -20,6 +20,13 @@ For runtime issues and fixes, see the [Troubleshooting guide](/reference/trouble
 - **Password after a page reload.** The web app asks for the password again after a page reload or in a new tab.
 - **Failed authentication limit.** Valkey Admin counts failed authentication attempts for one node and one Valkey user in fixed 60-second windows. A window starts at the first attempt after the previous window ends. After 10 failures in a window, Valkey Admin rejects new attempts until that window ends. Attempts that are still waiting for Valkey's reply count against the limit, so a burst of parallel attempts gets no more than 10. Because the windows are fixed, up to 20 attempts can reach Valkey within about 60 seconds: 10 at the end of one window and 10 at the start of the next. Anyone who knows a username and endpoint can trigger this lockout for that user.
 
+## Multi-master
+
+- **The mesh is what the open connections report.** Valkey has no command that lists the peers of a multi-master node with their state, and Valkey Admin keeps no passwords on the server. A peer without an open connection shows only what its peers report about their links to it. Open a connection to each node (**Connect** on the Multi-Master page) to see the whole mesh.
+- **No way to remove an old origin.** A node that restarts with a new origin id leaves the old id on its peers, where it shows as a stale origin and keeps the mesh from closing. Valkey has no command yet to forget it, so Valkey Admin offers none.
+- **Counter alerts need two reads.** Dropped frames and stream tag conflicts raise an alert only when the counter grows between two reads, so the first read after a connect, or a page that opens, raises none of them.
+- **No pending frames on a plain replica.** On a plain replica of a multi-master node (`mm_status:disabled`), `mm_pending_frames` grows with the load and is never acknowledged, so Valkey Admin does not show or export it.
+
 ## TLS
 
 - **mTLS is not currently supported.** Standard TLS with password authentication, AWS ElastiCache IAM authentication, or GCP Memorystore for Valkey IAM authentication is available.

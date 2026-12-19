@@ -1,6 +1,7 @@
 import { createAction, createSlice, type PayloadAction } from "@reduxjs/toolkit"
 import { VALKEY, METRICS_SERVER_NOT_READY } from "@common/src/constants.ts"
 import * as R from "ramda"
+import { multimasterFromFields, type MultimasterNode } from "@common/src/multimaster.ts"
 import { nodeDataKey } from "../node-data-key"
 import type { StatsDataPayload, StatsErrorPayload } from "@common/src/stats.ts"
 
@@ -55,6 +56,8 @@ interface ConnectionData {
   pubsub_channels : number | null
   pubsub_clients : number | null
   pubsub_patterns : number | null
+  /** The Multimaster section of the INFO, parsed. Null on a plain Valkey. */
+  multimaster : MultimasterNode | null
 }
 
 interface ConnectionState {
@@ -125,6 +128,7 @@ const createInitialConnectionState = (): ConnectionState => ({
     pubsub_channels : null,
     pubsub_clients : null,
     pubsub_patterns : null,
+    multimaster: null,
   },
 })
 
@@ -154,6 +158,8 @@ const infoSlice = createSlice({
       state[connectionId].error = null
       state[connectionId].data = R.applySpec({
         dataset_bytes: R.path(["memory", "dataset.bytes"]),
+        multimaster: (payload: StatsDataPayload) =>
+          multimasterFromFields((payload.info ?? {}) as Record<string, string>) ?? null,
         keys_count: R.path(["memory", "keys.count"]),
         bytes_per_key: R.path(["memory", "keys.bytes-per-key"]),
         server_name: R.path(["info", "server_name"]),

@@ -1,0 +1,100 @@
+import { useEffect, useState } from "react"
+import { useSelector } from "react-redux"
+import { toast } from "sonner"
+import * as R from "ramda"
+import { buildConnectionId, normalizeEndpoint } from "@common/src/connection-id.ts"
+import { CONNECTED, ERROR } from "@common/src/constants.ts"
+import ConnectionForm from "../ui/connection-form"
+import { splitAddress } from "./mm-model"
+import { useAppDispatch } from "@/hooks/hooks"
+import { connectPending, type ConnectionDetails } from "@/state/valkey-features/connection/connectionSlice"
+import { selectConnections, selectIsAtConnectionLimit } from "@/state/valkey-features/connection/connectionSelectors"
+
+/** The fields that belong to one node, not to the credentials. */
+const NODE_FIELDS = ["clusterId", "role", "alias", "keyEvictionPolicy", "jsonModuleAvailable", "databasesCount"] as const
+
+type Pending = { peerId: string; details: ConnectionDetails }
+type FormState = { details: Partial<ConnectionDetails>; reason: string }
+
+/**
+ * Connect to a peer of the mesh with the credentials of the current
+ * connection (user, password, auth type, TLS, database). When that connect
+ * fails, or when the password of the current connection is not in memory (a
+ * browser does not keep it), the Add Connection form opens with the peer and
+ * these settings filled in, so the user enters what is missing.
+ */
+export function useConnectPeer(connectionId: string) {
+  const dispatch = useAppDispatch()
+  const connections = useSelector(selectConnections)
+  const atLimit = useSelector(selectIsAtConnectionLimit)
+  const [pending, setPending] = useState<Pending | undefined>()
+  const [form, setForm] = useState<FormState | undefined>()
+  const current = connections[connectionId]
+
+  const detailsFor = (address: string): Pending | undefined => {
+    const parts = splitAddress(address)
+    if (!current || !parts) return undefined
+    const { host, port } = normalizeEndpoint(parts.host, parts.port)
+    const peerId = buildConnectionId(host, port, current.connectionDetails.db)
+    const shared = R.omit(NODE_FIELDS, current.connectionDetails)
+    return {
+      peerId,
+      details: { ...shared, host, port: String(port), alias: connections[peerId]?.connectionDetails.alias ?? "", endpointType: "node" },
+    }
+  }
+
+  const prefilled = (details: ConnectionDetails): Partial<ConnectionDetails> => R.omit(["password"], details)
+
+  const connect = (address: string) => {
+    if (atLimit) {
+      toast.error("The connection limit is reached. Close a connection first.")
+      return
+    }
+    let target: Pending | undefined
+    try {
+      target = detailsFor(address)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+      return
+    }
+    if (!target) return
+    const needsPassword = (current.connectionDetails.authType ?? "password") === "password"
+      && current.connectionDetails.password === undefined
+    if (needsPassword) {
+      setForm({
+        details: prefilled(target.details),
+        reason: `Connect to the peer ${address} of the mesh. This browser does not keep the password of the current connection: enter it.`,
+      })
+      return
+    }
+    dispatch(connectPending({
+      connectionId: target.peerId,
+      connectionDetails: target.details,
+      ...(current.isPasswordEncrypted !== undefined && { isPasswordEncrypted: current.isPasswordEncrypted }),
+      preservedHistory: connections[target.peerId]?.connectionHistory,
+    }))
+    setPending(target)
+    toast.info(`Connecting to ${address} with the credentials of the current connection.`)
+  }
+
+  const pendingStatus = pending ? connections[pending.peerId]?.status : undefined
+  const pendingError = pending ? connections[pending.peerId]?.errorMessage : undefined
+  useEffect(() => {
+    if (!pending) return
+    if (pendingStatus === CONNECTED) setPending(undefined)
+    if (pendingStatus === ERROR) {
+      setForm({
+        details: prefilled(pending.details),
+        reason: `The connect to ${pending.details.host}:${pending.details.port} with the credentials of the current connection failed`
+          + `${pendingError ? ` (${pendingError})` : ""}. Check the settings and enter the password of this node.`,
+      })
+      setPending(undefined)
+    }
+  }, [pending, pendingStatus, pendingError])
+
+  const modal = form ? (
+    <ConnectionForm description={form.reason} initialDetails={form.details} onClose={() => setForm(undefined)} />
+  ) : null
+
+  return { connect, modal, canConnect: Boolean(current) && !atLimit }
+}

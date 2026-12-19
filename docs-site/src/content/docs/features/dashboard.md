@@ -26,6 +26,8 @@ The top of the dashboard displays four summary cards for the connected node:
 - **Operations**: Total commands processed
 - **Hit Ratio**: Cache hit rate (keyspace hits vs misses)
 
+On a [multi-master](/features/multimaster/) node, a second row shows **Multi-Master** (the `mm_status` of the node; click it to open the Multi-Master page), **Peers connected** (`connected / configured`), **Pending frames** (frames sent to peers that wait for an ACK) and **Max apply lag** (the largest `replay_lag_ms` of its peer links). When the node raises a multi-master warning or critical alert, a banner links to the Multi-Master page. A plain Valkey shows neither.
+
 ### Metric Groups
 
 Below the stat cards, searchable accordion sections display detailed metrics from the Valkey `INFO` command:
@@ -37,6 +39,7 @@ Below the stat cards, searchable accordion sections display detailed metrics fro
 - **Command Execution**: Metrics showing command volume, failures, slow operations, and errors to evaluate performance and stability.
 - **Data Effectiveness & Eviction**: Tracks key activity, expirations, evictions, and cache hit-rates to assess data efficiency and access performance.
 - **Messaging**: Tracks Pub/Sub channels, patterns, and clients to measure real-time activity.
+- **Multi-Master Metrics** (multi-master nodes only): peers connected and configured, pending frames, diverged origins, divergences detected, flow hold, flow link lag, clock skew, op log entries, key clocks and stale relayed frames. On a multi-master node, **Connected Replicas** also counts the peers that replicate from the node.
 
 Use the search bar to filter metrics by name across all groups.
 

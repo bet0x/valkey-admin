@@ -35,6 +35,7 @@ export default defineConfig({
 						{ label: 'Key Browser', slug: 'features/key-browser' },
 						{ label: 'Send Command', slug: 'features/send-command' },
 						{ label: 'Cluster Topology', slug: 'features/cluster-topology' },
+						{ label: 'Multi-Master', slug: 'features/multimaster' },
 						{ label: 'Activity', slug: 'features/activity' },
 						{ label: 'OpenTelemetry Export', slug: 'features/otel-export' },
 						{ label: 'AI Assistants (MCP)', slug: 'features/mcp' },

@@ -9,19 +9,26 @@ import {
   Github,
   KeyRound,
   Network,
-  Activity
+  Activity,
+  Waypoints
 } from "lucide-react"
 import { Link, useLocation, useParams } from "react-router"
 import { useState } from "react"
+import { useSelector } from "react-redux"
+import { SeverityDot } from "../multimaster/mm-ui"
 import logo from "../../../assets/img/logo.png"
+import type { RootState } from "@/store.ts"
 import useIsConnected from "@/hooks/useIsConnected.ts"
 import { cn } from "@/lib/utils.ts"
+import { selectIsMultimaster, selectMeshSeverity } from "@/state/valkey-features/multimaster/multimasterSelectors"
 
 export function AppSidebar() {
   const isConnected = useIsConnected()
   const location = useLocation()
   const { id, clusterId } = useParams()
   const [isExpanded, setIsExpanded] = useState(false)
+  const isMultimaster = useSelector((state: RootState) => selectIsMultimaster(id)(state))
+  const meshSeverity = useSelector((state: RootState) => selectMeshSeverity(id)(state))
 
   const getNavItemClasses = (path: string) => {
     return location.pathname.endsWith(path)
@@ -77,6 +84,16 @@ export function AppSidebar() {
                     title: "Send Command", 
                     icon: SquareTerminal, 
                   },
+                  ...(isMultimaster
+                    ? [
+                      {
+                        to: clusterId ? `/${clusterId}/${id}/multimaster` : `/${id}/multimaster`,
+                        title: "Multi-Master",
+                        icon: Waypoints,
+                        dot: meshSeverity,
+                      },
+                    ]
+                    : []),
                   ...(clusterId
                     ? [
                       {
@@ -89,7 +106,7 @@ export function AppSidebar() {
 
                 ]
                 : [{ to: "/connect", title: "Connections", icon: HousePlug }]),
-            ].map(({ to, title, icon: Icon }) => (
+            ].map(({ to, title, icon: Icon, ...item }) => (
               <li key={to}>
                 <Link
                   className={`flex p-2 dark:text-white ${getNavItemClasses(
@@ -98,8 +115,9 @@ export function AppSidebar() {
                   title={title}
                   to={to}
                 >
-                  <div className="flex items-center">
+                  <div className="flex items-center relative">
                     <Icon size={22} />{" "}
+                    {"dot" in item && <SeverityDot className="-top-1 left-4" severity={item.dot} />}
                     {isExpanded && <span className="ml-3 whitespace-nowrap">{title}</span>}
                   </div>
                 </Link>

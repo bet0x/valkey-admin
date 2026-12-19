@@ -10,6 +10,7 @@ import {
 } from "@/state/valkey-features/connection/connectionSlice"
 import { Button } from "@/components/ui/button.tsx"
 import { ConnectionStatusBadge } from "@/components/ui/connection-status-badge"
+import { MultimasterBadge } from "@/components/multimaster/mm-badge"
 import { ConnectionActionButtons } from "@/components/ui/connection-action-buttons.tsx"
 import { Typography } from "@/components/ui/typography.tsx"
 import { HighlightSearchMatch } from "@/components/ui/highlight-search-match"
@@ -80,6 +81,7 @@ export const ConnectionEntry = ({
           <div>
             <div className="flex items-center gap-3 flex-1 min-w-0">
               <ConnectionStatusBadge status={statusType} />
+              <MultimasterBadge connectionId={connectionId} />
               <Typography asChild variant="code">
                 <Button
                   asChild
@@ -157,6 +159,7 @@ export const ConnectionEntry = ({
               </Typography>)}
             <div className="flex items-center gap-3">
               <ConnectionStatusBadge status={statusType} />
+              <MultimasterBadge connectionId={connectionId} />
               {lastConnectionTime && lastConnectionTime.event === CONNECTED && (
                 <Typography variant="bodyXs">
                   Last connected: {new Date(lastConnectionTime.timestamp).toLocaleString()}
