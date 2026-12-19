@@ -13,12 +13,12 @@ import {
   Waypoints
 } from "lucide-react"
 import { Link, useLocation, useParams } from "react-router"
-import { useState } from "react"
 import { useSelector } from "react-redux"
 import { SeverityDot } from "../multimaster/mm-ui"
 import logo from "../../../assets/img/logo.png"
 import type { RootState } from "@/store.ts"
 import useIsConnected from "@/hooks/useIsConnected.ts"
+import { useSidebarExpanded } from "@/hooks/use-sidebar-expanded"
 import { cn } from "@/lib/utils.ts"
 import { selectIsMultimaster, selectMeshSeverity } from "@/state/valkey-features/multimaster/multimasterSelectors"
 
@@ -26,7 +26,7 @@ export function AppSidebar() {
   const isConnected = useIsConnected()
   const location = useLocation()
   const { id, clusterId } = useParams()
-  const [isExpanded, setIsExpanded] = useState(false)
+  const [isExpanded, setIsExpanded] = useSidebarExpanded()
   const isMultimaster = useSelector((state: RootState) => selectIsMultimaster(id)(state))
   const meshSeverity = useSelector((state: RootState) => selectMeshSeverity(id)(state))
 

@@ -85,3 +85,5 @@ The desktop app adds a **Shortcuts** menu to the native application menu bar, pr
 | `Cmd + 8` | `Ctrl + 8` | Learn More |
 
 These shortcuts are available from anywhere in the app and navigate directly to the corresponding view without using the sidebar.
+
+The arrow at the bottom of the sidebar expands it to show the names of the views, and collapses it again. Valkey Admin keeps this choice in the browser (or the desktop app) and restores it when the app loads. The sidebar is collapsed by default.
