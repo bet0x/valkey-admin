@@ -12,6 +12,7 @@ import {
   clearEndpointDiscovery
 } from "@/state/valkey-features/topology/topologySlice.ts"
 import { secureStorage, PASSWORD_NOT_STORED_WARNING } from "@/utils/secureStorage.ts"
+import { withConnectionHint } from "@/utils/connectionErrorHint.ts"
 
 interface ConnectionFormProps {
   onClose: () => void
@@ -136,7 +137,7 @@ function ConnectionForm({ onClose, initialDetails, description }: ConnectionForm
       connectionDetails={connectionDetails}
       dbError={dbError}
       description={description ?? "Enter your server's host and port to connect."}
-      errorMessage={endpointError ?? (hasError && errorMessage ? errorMessage : undefined)}
+      errorMessage={endpointError ?? (hasError && errorMessage ? withConnectionHint(errorMessage, connectionDetails) : undefined)}
       isConnecting={isConnecting}
       isSubmitDisabled={
         !connectionDetails.host || !connectionDetails.port || isConnecting || isAtConnectionLimit

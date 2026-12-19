@@ -214,3 +214,11 @@ The collector of the deployment has no `multimaster` epic, or the node is not a 
 A node that restarted with a new origin id leaves its old id on its peers. No link names the old id, and its age grows. It also keeps `mm_mesh_closed` at 0, so tombstones go only by `mvcc-tombstone-max-age`.
 
 **Fix:** None in Valkey Admin yet: Valkey has no command to forget an old origin. A node takes its origin id from its RDB file, so a node that restarts without an RDB file (for example with `save ""` and no AOF, or with AOF only) gets a new id. To keep the id, let the node save an RDB file, or set `multi-master-origin-id`. See [Known Limitations](/reference/limitations/#multi-master).
+
+---
+
+## The Add Connection form fails with `wrong version number`
+
+**Use TLS** is on by default in the Add Connection form. A TLS handshake with a server that does not use TLS fails with an SSL error that ends in `wrong version number`, and the form adds "The server may not use TLS".
+
+**Fix:** Clear **Use TLS** and connect again, or turn on TLS on the server.
