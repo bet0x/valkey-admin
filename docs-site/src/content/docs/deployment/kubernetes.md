@@ -10,7 +10,7 @@ Valkey Admin runs in Kubernetes as one pod. The pod runs the server, the UI and 
 - **One Deployment, one replica.** The server starts each collector as a child process in the same pod. The collectors listen on loopback, and nothing outside the pod reaches them.
 - **The collector file** comes from a ConfigMap, mounted at `/etc/valkey-admin/collectors.yml`.
 - **The collector passwords** come from a Secret, mounted as files at `/run/secrets/valkey-admin`. Each entry of the collector file names its file with `passwordFile`.
-- **The metrics history** is on a PersistentVolumeClaim at `/data` (`DATA_DIR`), so it stays after a restart of the pod.
+- **The metrics history** is on a PersistentVolumeClaim at `/data` (`DATA_DIR`), so it stays after a restart of the pod. The image runs as user `node` (uid 1000), and a new volume belongs to root, so the pod sets `securityContext.fsGroup: 1000`. Keep it in your own manifests. Without it the collectors cannot create their directories, and each one fails with `EACCES: permission denied, mkdir '/data/collectors'`.
 - **Access** is through `kubectl port-forward`, or a Service or an Ingress.
 
 Run one replica only. Each replica starts its own collectors, so two replicas collect the same cluster twice, and the volume is `ReadWriteOnce`. `app.yaml` uses `strategy: Recreate`, so a new pod starts only after the old pod releases the volume.

@@ -67,6 +67,10 @@ EXPOSE 8080
 # Ensure all app files are writable by node user (metrics servers create data subdirs at runtime)
 RUN chown -R node:node /app
 
+# The data directory for DATA_DIR=/data. A new named volume at /data takes the owner of this
+# directory, so the collectors (user node) can write their history there.
+RUN mkdir -p /data && chown node:node /data
+
 # Run as non-root
 USER node
 

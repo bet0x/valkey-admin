@@ -95,6 +95,8 @@ collectors:
     auth: { type: password, username: va_collector, passwordEnv: PROD_COLLECTOR_PASSWORD }
 ```
 
+The image has a `/data` directory that belongs to the `node` user, so a new named volume at `/data` is writable by the collectors. A bind mount (a host directory) keeps the owner of the host directory: give it to uid 1000, for example with `chown 1000:1000 <dir>`.
+
 Create the collector account `va_collector` on every node first (see [Collector account](/configuration/collectors/#collector-account)). Each collector covers a whole cluster: it finds the primaries itself and follows failover. Users still add their own connections in the UI, and each user sees collector data only after an access check with that user's own Valkey account.
 
 Earlier versions started collectors from `VALKEY_HOST`, `VALKEY_PORT` and the other `VALKEY_*` variables. The server no longer reads them, and logs a warning when they are set. See [Migration](/configuration/collectors/#migration-from-per-user-collectors).
