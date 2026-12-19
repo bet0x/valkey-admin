@@ -33,4 +33,11 @@ describe("formatBytes", () => {
     assert.strictEqual(formatBytes(undefined as unknown as number), "—")
     assert.strictEqual(formatBytes(Infinity), "—")
   })
+
+  it("formats the text of an INFO field, and a dash for text that is not a number", () => {
+    assert.strictEqual(formatBytes("1048576"), "1 MB")
+    assert.strictEqual(formatBytes("0"), "0 B")
+    assert.strictEqual(formatBytes(""), "—")
+    assert.strictEqual(formatBytes("12abc"), "—")
+  })
 })

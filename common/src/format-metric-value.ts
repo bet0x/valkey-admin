@@ -3,9 +3,10 @@ import { formatSeconds } from "./time-utils.js"
 
 export type ValueType = "bytes" | "number" | "mixed"
 
+/** One metric of the dashboard as text. `value` is a number, or the text of an INFO field. */
 export const formatMetricValue = (
   key: string,
-  value: number | null,
+  value: number | string | null,
   valueType: ValueType = "number",
 ): string => {
   if (value === null || value === undefined) return "N/A"
@@ -23,7 +24,7 @@ export const formatMetricValue = (
     }
 
     if (secondKeys.includes(key)) {
-      return formatSeconds(value)
+      return Number.isFinite(Number(value)) ? formatSeconds(Number(value)) : "—"
     }
   }
 
