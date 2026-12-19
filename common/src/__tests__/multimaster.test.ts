@@ -9,8 +9,11 @@ import {
   MESH_OPEN_READS,
   buildMeshes,
   digestAgreement,
+  duplicateOrigins,
+  hasNoRdbBase,
   infoFields,
   isMultimasterInfo,
+  MULTIMASTER_CONFIGS,
   meshAlerts,
   multimasterKindOf,
   nodeRates,
@@ -468,6 +471,48 @@ describe("meshAlerts", () => {
 
   it("needs two nodes with configs", () => {
     assert.deepStrictEqual(meshAlerts([report("healthy-7891", "a:1", { "multi-master-auto-mesh": "no" })]), [])
+  })
+
+  it("does not compare the per-node configs: each node has its own origin id and key owner", () => {
+    assert.deepStrictEqual(meshAlerts([
+      report("healthy-7891", "a:1", { "multi-master-origin-id": "", "multi-master-key-owner": "self" }),
+      report("healthy-7892", "b:2", { "multi-master-origin-id": "f".repeat(40), "multi-master-key-owner": "a:1" }),
+    ]), [])
+  })
+
+  it("is critical when two nodes (two run ids) have one origin id, and not for two connections to one node", () => {
+    const one = { ...report("healthy-7891", "a:1"), runId: "r1" }
+    const twin = { ...report("healthy-7891", "b:2"), runId: "r2" }
+    const alerts = meshAlerts([one, twin])
+    assert.deepStrictEqual(alerts.map((a) => `${a.severity}:${a.code}`), ["critical:duplicate_origin"])
+    assert.match(alerts[0].message, /a:1, b:2 have the same origin id/)
+    assert.deepStrictEqual([...duplicateOrigins([one, twin]).keys()], [one.node.originId])
+    assert.deepStrictEqual(meshAlerts([one, { ...twin, runId: "r1" }]), [])
+    assert.deepStrictEqual(meshAlerts([one, { ...twin, runId: undefined }]), [])
+  })
+})
+
+describe("MULTIMASTER_CONFIGS", () => {
+  it("classifies each config as in valkey.conf: per node, same on all nodes, or free", () => {
+    const scope = Object.fromEntries(MULTIMASTER_CONFIGS.map((c) => [c.name, c.scope]))
+    assert.deepStrictEqual(
+      ["multi-master-origin-id", "multi-master-key-owner", "multi-master-peers"].map((n) => scope[n]), ["per-node", "per-node", "per-node"])
+    assert.deepStrictEqual(
+      ["multi-master-owned-keys", "multi-master-auto-mesh", "multi-master-flow-control", "mvcc-tombstone-max-age", "hll-sparse-max-bytes"]
+        .map((n) => scope[n]),
+      ["same", "same", "same", "same", "same"])
+    assert.strictEqual(MULTIMASTER_CONFIGS.find((c) => c.name === "multi-master-owner-timeout")?.needs, "multi-master-owned-keys")
+  })
+})
+
+describe("hasNoRdbBase", () => {
+  it("is true without RDB snapshots and without an AOF with an RDB preamble", () => {
+    assert.strictEqual(hasNoRdbBase({ save: "", appendonly: "yes", "aof-use-rdb-preamble": "no" }), true)
+    assert.strictEqual(hasNoRdbBase({ save: "", appendonly: "no", "aof-use-rdb-preamble": "yes" }), true)
+    assert.strictEqual(hasNoRdbBase({ save: "", appendonly: "yes", "aof-use-rdb-preamble": "yes" }), false)
+    assert.strictEqual(hasNoRdbBase({ save: "3600 1 300 100", appendonly: "yes", "aof-use-rdb-preamble": "no" }), false)
+    assert.strictEqual(hasNoRdbBase({ "multi-master": "yes" }), undefined)
+    assert.strictEqual(hasNoRdbBase(null), undefined)
   })
 })
 

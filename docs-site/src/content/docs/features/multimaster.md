@@ -67,7 +67,19 @@ On the page of a member, read replicas are not counted as nodes, and the config 
 
 ## Configuration tab
 
-A read-only table of the multi-master configs, with one column for each node that reports: `active-replica`, `multi-master`, `multi-master-no-forward`, `multi-master-auto-mesh`, `multi-master-flow-control`, `multi-master-flow-max-lag`, `rreplay-pending-max-entries`, `multi-master-ops-max-entries`, `mvcc-rdb-clock-max-entries`, `mvcc-tombstone-max-age`, `mm-divergence-confirm-time`, `mm-divergence-repair`, `mm-max-clock-skew`, `multi-master-origin-id`, `multi-master-owned-keys`, `multi-master-key-owner`, `multi-master-owner-timeout`, `multi-master-peers`, `multi-master-peers-map-interval` and `hll-sparse-max-bytes`. A config that must be equal on all nodes has a scale mark, and a row where it differs is marked **differs (must be equal)**. A node whose Valkey user may not run `CONFIG GET` shows **not permitted**. The page does not change configs: use [Send Command](/features/send-command/) with `CONFIG SET`.
+A read-only table of the multi-master configs, with one column for each node that reports: `active-replica`, `multi-master`, `multi-master-no-forward`, `multi-master-auto-mesh`, `multi-master-flow-control`, `multi-master-flow-max-lag`, `rreplay-pending-max-entries`, `multi-master-ops-max-entries`, `mvcc-rdb-clock-max-entries`, `mvcc-tombstone-max-age`, `mm-divergence-confirm-time`, `mm-divergence-repair`, `mm-max-clock-skew`, `multi-master-origin-id`, `multi-master-owned-keys`, `multi-master-key-owner`, `multi-master-owner-timeout`, `multi-master-peers`, `multi-master-peers-map-interval` and `hll-sparse-max-bytes`. The **Nodes** column compares the values as `valkey.conf` says:
+
+| Kind | Configs | Nodes column |
+|---|---|---|
+| Same on all nodes (scale mark) | `multi-master-auto-mesh`, `multi-master-flow-control`, `mvcc-tombstone-max-age`, `multi-master-owned-keys`, `hll-sparse-max-bytes` | **equal**, or **differs (must be equal)** as a warning, also in the Health tab |
+| Per node | `multi-master-origin-id`, `multi-master-key-owner`, `multi-master-peers` | **per node**: each node has its own value, so the values are not compared |
+| Free | the others | **equal**, or **differs** as information |
+
+- `multi-master-origin-id` shows, for each node, the effective origin id (`mm_origin_id` of `INFO`, the first 8 characters, with a button that copies the full id) and its source: **set in config**, or **generated** when the config is empty (the node took the id of its RDB file or made a random one, and keeps it in `mm-node.local` and in the RDB or AOF base). Each node must have a different id: when two nodes (two different `run_id`) have the same effective id, the row shows **same id on two nodes** and the Health tab has the critical alert **Two nodes with one origin id**.
+- When the config is empty and the node keeps no RDB base (`save ""`, and no AOF or an AOF with `aof-use-rdb-preamble no`), a note says that a restart can give the node a new origin id. `valkey.conf` says to set the id on a node that uses only AOF. The page reads `save`, `appendonly` and `aof-use-rdb-preamble` for this note.
+- A grey value is off or has no effect on that node: an empty `multi-master-owned-keys` or `multi-master-key-owner` shows **off (not used)**; `multi-master-owner-timeout` is grey while `multi-master-owned-keys` is empty; `multi-master-peers` and `multi-master-peers-map-interval` are grey on a standalone node (**only for cluster mode**). A value with no effect is not compared.
+
+A node whose Valkey user may not run `CONFIG GET` shows **not permitted**. The page does not change configs: use [Send Command](/features/send-command/) with `CONFIG SET`.
 
 ## Alerts
 
@@ -85,7 +97,9 @@ A read-only table of the multi-master configs, with one column for each node tha
 | Origin silent | warning | an origin with a known address and no progress for 60 s |
 | Frames dropped from queues | warning | `upstream_runtime_replay_pending_dropped` or `rreplay_ranges_overflow` grew in the last minute |
 | Stream tag conflict | warning | `mm_stream_tag_conflicts` grew in the last minute |
-| Config differs | warning | a config that must be equal differs between the nodes |
+| Config differs | warning | a config that must be the same on all nodes differs between the nodes |
+| Two nodes with one origin id | critical | two nodes (two `run_id`) report the same `mm_origin_id` |
+| Node does not answer | warning | the connection to the node is down or reconnecting, or its last read failed |
 | Stale origin | info | an origin that no link names, with no progress for 60 s |
 | Mixed versions | info | a peer that does not support a multi-master feature |
 | Mesh not closed | info | `mm_mesh_closed:0` for 3 reads in a row: tombstones go only by `mvcc-tombstone-max-age` |

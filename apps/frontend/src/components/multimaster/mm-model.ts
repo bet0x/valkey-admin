@@ -1,6 +1,7 @@
 import { buildConnectionId, normalizeEndpoint } from "@common/src/connection-id.ts"
 import {
-  pendingFramesOf, type DigestAgreement, type Mesh, type MeshEdge, type MeshMember, type MultimasterAlertCode, type MultimasterLink,
+  duplicateOrigins, pendingFramesOf, type DigestAgreement, type MultimasterConfigSpec, type Mesh, type MeshEdge, type MeshMember,
+  type MultimasterAlertCode, type MultimasterLink,
   type MultimasterReplica
 } from "@common/src/multimaster.ts"
 import type { ConnectionReport, MeshView } from "@/state/valkey-features/multimaster/multimasterSelectors"
@@ -221,14 +222,50 @@ export const digestGroupsText = (agreement: DigestAgreement) =>
 export const isStaleOrigin = (address: string | undefined, ageSeconds: number | undefined) =>
   address === undefined && (ageSeconds ?? 0) >= 60
 
-export type ConfigAgreement = "equal" | "differs" | "mismatch" | "unknown"
+/**
+ * The verdict of a config over the nodes: `equal`, `differs` (a free config),
+ * `mismatch` (a config that must be the same on all nodes), `per-node` (each
+ * node has its own value: no comparison), `duplicate` (two nodes with one
+ * effective origin id), `unknown` (fewer than two nodes read it).
+ */
+export type ConfigVerdict = "equal" | "differs" | "mismatch" | "per-node" | "duplicate" | "unknown"
 
-/** Whether the nodes that answered `CONFIG GET` have one value of a config. `mismatch`: a config that must be equal differs. */
-export const configAgreement = (values: (string | undefined)[], mustMatch: boolean): ConfigAgreement => {
-  const known = values.filter((v): v is string => v !== undefined)
+/** One value of the Configuration tab. */
+export interface ConfigCell {
+  /** The value that `CONFIG GET` gave, undefined when not read. */
+  value?: string
+  text: string
+  /** The feature is off or the config has no effect on this node now: the text is grey. */
+  inactive?: boolean
+  /** False when the config has no effect on this node (cluster mode only, or needs another config): not compared. */
+  applies?: false
+  /** Why it has no effect, or what the empty value means. */
+  note?: string
+}
+
+/** The value of a config on one node, with what it means when it is empty or does not apply. */
+export const configCell = (spec: MultimasterConfigSpec, report: ConnectionReport): ConfigCell => {
+  const value = report.configs?.[spec.name]
+  if (value === undefined) return { text: "—" }
+  if (spec.clusterOnly && !report.node.cluster) {
+    const note = "Only for cluster mode: no effect on a standalone node."
+    return { value, text: value === "" ? "only for cluster mode" : value, inactive: true, applies: false, note }
+  }
+  if (spec.needs && report.configs?.[spec.needs] === "") {
+    return { value, text: value === "" ? "\"\"" : value, inactive: true, applies: false, note: `Applies only when ${spec.needs} is set.` }
+  }
+  if (value === "" && spec.emptyMeans) return { value, text: spec.emptyMeans, inactive: true, note: `Empty: ${spec.emptyMeans}.` }
+  return { value, text: value === "" ? "\"\"" : value }
+}
+
+/** The verdict of a config over the nodes that answered `CONFIG GET` (values that do not apply are left out). */
+export const configVerdict = (spec: MultimasterConfigSpec, reports: ConnectionReport[]): ConfigVerdict => {
+  if (spec.name === "multi-master-origin-id" && duplicateOrigins(reports).size > 0) return "duplicate"
+  if (spec.scope === "per-node") return "per-node"
+  const known = reports.map((r) => configCell(spec, r)).filter((c) => c.value !== undefined && c.applies !== false).map((c) => c.value!)
   if (known.length < 2) return "unknown"
   if (new Set(known).size === 1) return "equal"
-  return mustMatch ? "mismatch" : "differs"
+  return spec.scope === "same" ? "mismatch" : "differs"
 }
 
 /** The title of each alert and the INFO field or config that raises it. */
@@ -251,6 +288,7 @@ export const ALERT_INFO: Record<MultimasterAlertCode, { title: string; field: st
   gc_by_age_only: { title: "Mesh not closed", field: "mm_mesh_closed=0" },
   primary_link_down: { title: "Replica link to its primary down", field: "master_link_status of the read replica" },
   node_unreachable: { title: "Node does not answer", field: "the connection of Valkey Admin to the node" },
+  duplicate_origin: { title: "Two nodes with one origin id", field: "mm_origin_id and run_id of the nodes, multi-master-origin-id" },
 }
 
 /** `host:port` (also `[v6]:port`) as a host and a port. */

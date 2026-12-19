@@ -634,12 +634,25 @@ export const nodeRates = (previous: MultimasterNode | undefined, next: Multimast
   return { seconds, links, replicas, ...(fromPrimary !== undefined && { fromPrimary }) }
 }
 
+/**
+ * How the values of a config on the nodes of a mesh relate, from the help text of `valkey.conf`:
+ * - `same`: set the same value on all nodes (a difference is a warning).
+ * - `per-node`: each node has its own value (no equal/differs verdict).
+ * - `free`: each node can have its own value; a difference is only information.
+ */
+export type MultimasterConfigScope = "same" | "per-node" | "free"
+
 /** One multi-master config, with the text of `valkey.conf`. */
 export interface MultimasterConfigSpec {
   name: string
   description: string
-  /** The nodes of a mesh must have the same value. */
-  mustMatch: boolean
+  scope: MultimasterConfigScope
+  /** What an empty value means, when the feature is off then (`off (not used)`). */
+  emptyMeans?: string
+  /** The config applies only while this other config is not empty. */
+  needs?: string
+  /** The config applies only in cluster mode. */
+  clusterOnly?: boolean
 }
 
 /** The configs that the Configuration tab and the alerts read with `CONFIG GET`. */
@@ -647,111 +660,142 @@ export const MULTIMASTER_CONFIGS: readonly MultimasterConfigSpec[] = [
   {
     name: "active-replica",
     description: "The node accepts writes while it replicates.",
-    mustMatch: false,
+    scope: "free",
   },
   {
     name: "multi-master",
     description: "The node replicates from several upstreams with the multi-master rules.",
-    mustMatch: false,
+    scope: "free",
   },
   {
     name: "multi-master-no-forward",
     description: "Do not relay the frames of one upstream to the other upstreams.",
-    mustMatch: false,
+    scope: "free",
   },
   {
     name: "multi-master-auto-mesh",
-    description: "The nodes make a full mesh by themselves. Set the same value on all masters.",
-    mustMatch: true,
+    description: "The nodes make a full mesh by themselves. Set the same value on all masters. No effect in cluster mode.",
+    scope: "same",
   },
   {
     name: "multi-master-flow-control",
-    description: "Hold the client writes while a link to a peer lags.",
-    mustMatch: true,
+    description: "Hold the client writes while a link to a peer lags. With no, the node also ignores the hold requests of its peers.",
+    scope: "same",
   },
   {
     name: "multi-master-flow-max-lag",
     description: "Apply lag (ms) of a link above which flow control holds the writes. 0: size limits only.",
-    mustMatch: false,
+    scope: "free",
   },
   {
     name: "rreplay-pending-max-entries",
     description: "Frames without ACK kept for each upstream. A full queue of the primary gives MMQUEUEFULL.",
-    mustMatch: false,
+    scope: "free",
   },
   {
     name: "multi-master-ops-max-entries",
     description: "Entries of the logs of partial writes. Above it, the largest logs fold into full writes.",
-    mustMatch: false,
+    scope: "free",
   },
   {
     name: "mvcc-rdb-clock-max-entries",
     description: "LWW key clocks that an RDB file keeps (the newest). 0: all.",
-    mustMatch: false,
+    scope: "free",
   },
   {
     name: "mvcc-tombstone-max-age",
     description: "Age (s) after which the clock of a deleted key is removed. Set it higher than the longest outage.",
-    mustMatch: true,
+    scope: "same",
   },
   {
     name: "mm-divergence-confirm-time",
     description: "Seconds that two digests must differ before the node reports a divergence.",
-    mustMatch: false,
+    scope: "free",
   },
   {
     name: "mm-divergence-repair",
     description: "A divergence also starts a full sync with merge between the two nodes.",
-    mustMatch: false,
+    scope: "free",
   },
   {
     name: "mm-max-clock-skew",
     description: "A node with a larger clock skew (ms) refuses its own writes. 0: never.",
-    mustMatch: false,
+    scope: "free",
   },
   {
     name: "multi-master-origin-id",
-    description: "Origin id of this node in the replay frames. Each node has its own.",
-    mustMatch: false,
+    description: "Origin id of this node in the replay frames. Each node must have a different id. "
+      + "Not set: the id of the RDB file, else a new random id, kept in mm-node.local.",
+    scope: "per-node",
   },
   {
     name: "multi-master-owned-keys",
-    description: "Glob patterns of keys whose writes go to one owner node. Set the same patterns on all nodes.",
-    mustMatch: true,
+    description: "Glob patterns of keys whose writes go to one owner node. Set the same patterns on all nodes. Empty: no owned keys.",
+    scope: "same",
+    emptyMeans: "off (not used)",
   },
   {
     name: "multi-master-key-owner",
-    description: "\"self\" on the owner, \"host:port\" of the owner on the other nodes.",
-    mustMatch: false,
+    description: "\"self\" on the owner, \"host:port\" of the owner on the other nodes. Empty: no owned keys.",
+    scope: "per-node",
+    emptyMeans: "off (not used)",
   },
   {
     name: "multi-master-owner-timeout",
-    description: "Time (ms) that a write of an owned key waits for the owner. 0: no limit.",
-    mustMatch: false,
+    description: "Time (ms) that a write of an owned key waits for the owner. 0: no limit. Only with multi-master-owned-keys.",
+    scope: "free",
+    needs: "multi-master-owned-keys",
   },
   {
     name: "multi-master-peers",
     description: "Cluster mode: one node of each other multi-master cluster.",
-    mustMatch: false,
+    scope: "per-node",
+    clusterOnly: true,
   },
   {
     name: "multi-master-peers-map-interval",
     description: "Cluster mode: seconds between two reads of the slot map of a peer cluster.",
-    mustMatch: false,
+    scope: "free",
+    clusterOnly: true,
   },
   {
     name: "hll-sparse-max-bytes",
     description: "HyperLogLog sparse limit. Set the same value on all nodes, so all nodes have the same bytes.",
-    mustMatch: true,
+    scope: "same",
   },
 ]
 
 export const MULTIMASTER_CONFIG_NAMES: readonly string[] = MULTIMASTER_CONFIGS.map(({ name }) => name)
 
+/**
+ * The persistence configs that tell whether a node keeps an RDB base, read
+ * with the multi-master configs: without one, a restart can give the node a
+ * new origin id unless `multi-master-origin-id` is set.
+ */
+export const MULTIMASTER_PERSISTENCE_CONFIGS: readonly string[] = ["save", "appendonly", "aof-use-rdb-preamble"]
+
+/** The configs that `CONFIG GET` reads for the Multi-Master page. */
+export const MULTIMASTER_CONFIG_READ: readonly string[] = [...MULTIMASTER_CONFIG_NAMES, ...MULTIMASTER_PERSISTENCE_CONFIGS]
+
+/**
+ * Whether the node keeps no RDB base that holds its origin id: no RDB
+ * snapshots (`save ""`), and no AOF or an AOF without an RDB preamble.
+ * Undefined when a config is unknown.
+ */
+export const hasNoRdbBase = (configs: Record<string, string> | null | undefined): boolean | undefined => {
+  const save = configs?.save
+  const appendonly = configs?.appendonly
+  const preamble = configs?.["aof-use-rdb-preamble"]
+  if (save === undefined || appendonly === undefined) return undefined
+  if (save.trim() !== "") return false
+  if (appendonly !== "yes") return true
+  return preamble === undefined ? undefined : preamble !== "yes"
+}
+
 export type MultimasterAlertCode =
   | "diverged" | "queue_full" | "clock_skew_refusing" | "link_down" | "no_peers" | "syncing" | "flow_hold" | "clock_skew"
   | "ops_log_high" | "origin_silent" | "origin_stale" | "frames_dropped" | "stream_tag_conflict" | "config_mismatch"
-  | "mixed_versions" | "gc_by_age_only" | "primary_link_down" | "node_unreachable"
+  | "mixed_versions" | "gc_by_age_only" | "primary_link_down" | "node_unreachable" | "duplicate_origin"
 
 export interface MultimasterAlert {
   code: MultimasterAlertCode
@@ -993,6 +1037,8 @@ export interface MeshReport {
   configs?: Record<string, string> | null
   /** The trend of the node over the reads of this connection, for the counter alerts. */
   trend?: MultimasterTrend
+  /** `run_id` of the node: two reports with one origin id and two run ids are two nodes. */
+  runId?: string
   /**
    * The node does not answer and this is its last good read. It names the
    * node and gives no link: when the peers name another origin id at one of
@@ -1002,11 +1048,38 @@ export interface MeshReport {
   stale?: boolean
 }
 
-/** Alerts that need more than one node: configs that must be equal and differ between the members (read replicas are left out). */
-export const meshAlerts = (reports: MeshReport[]): MultimasterAlert[] => {
+/** Alerts that need more than one node: two nodes with one origin id, and configs that must be equal and differ. */
+export const meshAlerts = (reports: MeshReport[]): MultimasterAlert[] => [
+  ...duplicateOriginAlerts(reports),
+  ...configMismatchAlerts(reports),
+]
+
+/** The member reports that share one origin id with another node (another run id), by origin id. */
+export const duplicateOrigins = (reports: MeshReport[]): Map<string, MeshReport[]> => {
+  const byOrigin = new Map<string, MeshReport[]>()
+  for (const report of reports) {
+    const origin = report.node.originId
+    if (report.node.kind !== "member" || !origin || !report.runId) continue
+    byOrigin.set(origin, [...(byOrigin.get(origin) ?? []), report])
+  }
+  return new Map([...byOrigin].filter(([, group]) => new Set(group.map((r) => r.runId)).size > 1))
+}
+
+/** Two nodes with one origin id: their frames look like the frames of one node to the peers. */
+const duplicateOriginAlerts = (reports: MeshReport[]): MultimasterAlert[] =>
+  [...duplicateOrigins(reports)].map(([origin, group]) => ({
+    code: "duplicate_origin" as const,
+    severity: "critical" as const,
+    peer: origin,
+    message: `${group.map((r) => r.address).join(", ")} have the same origin id ${origin.slice(0, 8)}… `
+      + "Each node must have a different id: set multi-master-origin-id on all but one of them, then restart them.",
+  }))
+
+/** Configs that must be equal and differ between the members (read replicas are left out). */
+const configMismatchAlerts = (reports: MeshReport[]): MultimasterAlert[] => {
   const withConfigs = reports.filter((r) => r.configs && r.node.kind === "member")
   if (withConfigs.length < 2) return []
-  return MULTIMASTER_CONFIGS.filter(({ mustMatch }) => mustMatch).flatMap(({ name }) => {
+  return MULTIMASTER_CONFIGS.filter(({ scope }) => scope === "same").flatMap(({ name }) => {
     const values = new Set(withConfigs.map((r) => r.configs![name]).filter((v) => v !== undefined))
     return values.size > 1
       ? [{

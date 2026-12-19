@@ -131,6 +131,30 @@ describe("Multi-Master page", () => {
     expect(row).toHaveTextContent("differs (must be equal)")
   })
 
+  it("shows the origin id of each node with its source and no equal verdict, and owned keys as off", () => {
+    const store = makeStore([7891, 7892])
+    const both = { ...CONFIGS, "multi-master-owned-keys": "", "multi-master-peers": "" }
+    const noBase = { save: "", appendonly: "yes", "aof-use-rdb-preamble": "no", "multi-master-origin-id": "" }
+    store.dispatch(multimasterFulfilled(payloadOf("healthy-7891", 7891, { ...both, ...noBase })))
+    store.dispatch(multimasterFulfilled(payloadOf("healthy-7892", 7892, {
+      ...both, save: "3600 1", appendonly: "no", "multi-master-origin-id": "ab".repeat(20),
+    })))
+    renderPage(store)
+    fireEvent.click(screen.getByText("Configuration"))
+    const row = screen.getByText("multi-master-origin-id").closest("tr")!
+    expect(row).toHaveTextContent("per node")
+    expect(row).not.toHaveTextContent("equal")
+    expect(within(row).getAllByTestId("origin-source").map((e) => e.textContent)).toEqual([
+      "generated (kept in mm-node.local and the RDB or AOF base)", "set in config",
+    ])
+    expect(within(row).getAllByTestId("origin-hint")).toHaveLength(1)
+    expect(within(row).getAllByRole("button", { name: /Copy the origin id/ })).toHaveLength(2)
+    const owned = screen.getByText("multi-master-owned-keys").closest("tr")!
+    expect(within(owned).getAllByText("off (not used)")).toHaveLength(2)
+    expect(owned).toHaveTextContent("equal")
+    expect(screen.getByText("multi-master-peers").closest("tr")!).toHaveTextContent("only for cluster mode")
+  })
+
   it("shows not permitted for a node whose ACL denies CONFIG GET", () => {
     const store = makeStore([7891])
     store.dispatch(multimasterFulfilled(payloadOf("healthy-7891", 7891, null)))

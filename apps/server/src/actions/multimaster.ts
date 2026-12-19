@@ -1,7 +1,7 @@
 import { lookup } from "node:dns/promises"
 import { ClosingError, ConnectionError, GlideClusterClient, TimeoutError, type GlideClient, type Routes } from "@valkey/valkey-glide"
 import {
-  MULTIMASTER_CONFIG_NAMES,
+  MULTIMASTER_CONFIG_READ,
   MULTIMASTER_INFO_SECTIONS,
   VALKEY,
   parseMultimasterInfo,
@@ -95,9 +95,10 @@ export const aliasesOf = async (
 }
 
 /**
- * The multi-master state of one node: `INFO replication multimaster`, then,
- * on a multi-master node or a read replica of one only, `CONFIG GET` of the
- * multi-master configs and of the announced address. A failed `CONFIG GET`
+ * The multi-master state of one node: `INFO server replication multimaster
+ * stats`, then, on a multi-master node or a read replica of one only,
+ * `CONFIG GET` of the multi-master configs, of the persistence configs (for
+ * the origin id hint) and of the announced address. A failed `CONFIG GET`
  * (an ACL that denies it) keeps the INFO data. `aliases` lists the other
  * address forms of the node, so the mesh can match it with what its peers report.
  */
@@ -115,8 +116,8 @@ export const readNode = async (client: Client, target: Target, resolve: Resolve 
   const multimaster = parseMultimasterInfo(text)
   if (!multimaster) return { ...base, multimaster: null, ...(runId && { runId }) }
   try {
-    const all = configReplyToMap(await send(client, ["CONFIG", "GET", ...MULTIMASTER_CONFIG_NAMES, ...ANNOUNCE_CONFIGS], target.route))
-    const configs = Object.fromEntries(Object.entries(all).filter(([name]) => MULTIMASTER_CONFIG_NAMES.includes(name)))
+    const all = configReplyToMap(await send(client, ["CONFIG", "GET", ...MULTIMASTER_CONFIG_READ, ...ANNOUNCE_CONFIGS], target.route))
+    const configs = Object.fromEntries(Object.entries(all).filter(([name]) => MULTIMASTER_CONFIG_READ.includes(name)))
     return { ...base, ...(runId && { runId }), aliases: await aliasesOf(target, all, resolve), multimaster, configs }
   } catch (error) {
     return {

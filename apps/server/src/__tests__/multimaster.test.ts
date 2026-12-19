@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { ClosingError, ConnectionError, GlideClient, TimeoutError, GlideClusterClient } from "@valkey/valkey-glide"
-import { MULTIMASTER_CONFIG_NAMES, VALKEY } from "valkey-common"
+import { MULTIMASTER_CONFIG_READ, VALKEY } from "valkey-common"
 import { aliasesOf, configReplyToMap, multimasterHistoryRequested, multimasterRequested, readNode } from "../actions/multimaster"
 import { createOwnerState, type OwnerState } from "../owner"
 import { _resetClusterRecords, joinRecord, recordFor, type ClusterNodeMap } from "../cluster-records"
@@ -52,7 +52,7 @@ describe("multimasterRequested", () => {
     assert.strictEqual(message.type, VALKEY.MULTIMASTER.multimasterFulfilled)
     assert.deepStrictEqual(calls.map((c) => c.args), [
       ["INFO", "server", "replication", "multimaster", "stats"],
-      ["CONFIG", "GET", ...MULTIMASTER_CONFIG_NAMES, "replica-announce-ip", "replica-announce-port"],
+      ["CONFIG", "GET", ...MULTIMASTER_CONFIG_READ, "replica-announce-ip", "replica-announce-port"],
     ])
     const [node] = message.payload.nodes
     assert.strictEqual(node.nodeId, "127-0-0-1-7891")

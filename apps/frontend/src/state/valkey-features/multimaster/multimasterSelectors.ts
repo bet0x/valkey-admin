@@ -124,6 +124,7 @@ export const reportsOf = (
       nodeId: report.nodeId,
       address: report.address,
       ...(report.aliases && { aliases: report.aliases }),
+      ...(report.runId && { runId: report.runId }),
       node: stale ? { ...report.multimaster, links: [], autoMeshEntries: [] } : report.multimaster,
       configs: report.configs ?? null,
       ...(entry?.trends?.[report.nodeId] && { trend: entry.trends[report.nodeId] }),
@@ -151,7 +152,9 @@ const nodeKeyOf = (report: MeshReport) => report.node.originId ?? `addr:${report
  * reports of `connectionId` first, then the connected ones. A connection that
  * is down or reconnecting gives stale reports (see `ConnectionReport.stale`).
  * Two connections to one node (two databases, or two host names of the node)
- * give one report: the node is its origin id.
+ * give one report: the node is its origin id, and a good read wins over a
+ * stale one. Two reports with one origin id and two run ids are two nodes
+ * with the same origin id (a fault): both stay, for the duplicate alert.
  */
 const openReports = (entries: Record<string, MultimasterConnectionEntry>, connections: ValkeyConnectionsState, connectionId: string) => {
   const others = Object.keys(entries).filter((id) => id !== connectionId)
@@ -159,11 +162,19 @@ const openReports = (entries: Record<string, MultimasterConnectionEntry>, connec
     ...others.filter((id) => linkStateOf(connections[id]) === "connected"),
     ...others.filter((id) => linkStateOf(connections[id]) !== "connected"),
   ]
-  const seen = new Set<string>()
-  return [connectionId, ...connectedFirst]
+  const kept: ConnectionReport[] = []
+  const reports = [connectionId, ...connectedFirst]
     .filter((id) => linkStateOf(connections[id]) !== "closed")
     .flatMap((id) => reportsOf(id, entries[id], linkStateOf(connections[id])))
-    .filter((report) => (seen.has(nodeKeyOf(report)) ? false : (seen.add(nodeKeyOf(report)), true)))
+  for (const report of reports) {
+    const same = kept.findIndex((k) => nodeKeyOf(k) === nodeKeyOf(report))
+    if (same < 0) kept.push(report)
+    else if (kept[same].stale && !report.stale) kept[same] = report
+    else if (!kept[same].stale && !report.stale && report.runId && kept[same].runId && report.runId !== kept[same].runId) {
+      if (!kept.some((k) => nodeKeyOf(k) === nodeKeyOf(report) && k.runId === report.runId)) kept.push(report)
+    }
+  }
+  return kept
 }
 
 /** The address of a connection as the user gave it. */
@@ -225,7 +236,8 @@ export const meshViewOf = (
   const ownKeys = new Set(all.filter((r) => ownNodes.has(nodeKeyOf(r))).map((r) => r.key))
   const mesh = mergeMeshes(buildMeshes(all).filter((m) => m.reportKeys.some((key) => ownKeys.has(key))))
   const inMesh = new Set(mesh.reportKeys)
-  const reports = all.filter((r) => inMesh.has(r.key))
+  const meshOrigins = new Set(mesh.members.map((m) => m.originId).filter(Boolean))
+  const reports = all.filter((r) => inMesh.has(r.key) || (!r.stale && r.node.originId !== undefined && meshOrigins.has(r.node.originId)))
   const fresh = reports.filter((r) => !r.stale)
   const memberReports = fresh.filter((r) => r.node.kind === "member")
   const self: MultimasterNodeKind = own.every((r) => r.node.kind === "replica") ? "replica" : "member"

@@ -194,3 +194,39 @@ describe("connections to one node", () => {
     expect(connectionForAddress("10.79.20.77:6379", connections, selectIdentities(state))).toBeUndefined()
   })
 })
+
+describe("two reports with one origin id", () => {
+  beforeEach(() => localStorage.clear())
+
+  const withRun = (payload: MultimasterPayload, runId: string) => ({ ...payload, nodes: [{ ...payload.nodes[0], runId }] })
+
+  it("keeps two nodes (two run ids) apart, with a critical duplicate_origin alert", () => {
+    const store = makeStore({ handMade: { host: "10.79.20.99" } })
+    loadAll(store)
+    store.dispatch(multimasterFulfilled(withRun(demoPayload("mm3"), "run-mm3")))
+    const copy = withRun(demoPayload("mm3"), "run-copy")
+    copy.connectionId = HAND_MADE
+    copy.nodes[0] = { ...copy.nodes[0], nodeId: "copy", address: "10.79.20.99:6379", aliases: [] }
+    store.dispatch(multimasterFulfilled(copy))
+    const view = selectMeshView(demoConnId("mm1"))(store.getState())!
+    expect(view.memberReports.filter((r) => r.node.originId === mm3Origin()).map((r) => r.address).sort())
+      .toEqual(["10.79.20.99:6379", "mm3:6379"])
+    expect(view.alerts.filter((a) => a.code === "duplicate_origin").map((a) => a.severity)).toEqual(["critical"])
+  })
+
+  it("gives one report for two connections to one node (one run id), the good read over a stale one", () => {
+    const store = makeStore({ handMade: { host: "10.79.20.13" }, mm3: { status: ERROR, retrying: true } })
+    loadAll(store)
+    const viaIp = withRun(demoPayload("mm3"), "run-mm3")
+    viaIp.connectionId = HAND_MADE
+    viaIp.nodes[0] = { ...viaIp.nodes[0], nodeId: "ip", address: "10.79.20.13:6379", aliases: [] }
+    store.dispatch(multimasterFulfilled(viaIp))
+    const view = selectMeshView(demoConnId("mm1"))(store.getState())!
+    const mm3 = view.reports.filter((r) => r.node.originId === mm3Origin())
+    expect(mm3.map((r) => [r.address, Boolean(r.stale)])).toEqual([["10.79.20.13:6379", false]])
+    expect(view.alerts.some((a) => a.code === "duplicate_origin")).toBe(false)
+    const own = selectMeshView(demoConnId("mm3"))(store.getState())!
+    expect(own.reports.filter((r) => r.node.originId === mm3Origin()).map((r) => [r.address, Boolean(r.stale)]))
+      .toEqual([["10.79.20.13:6379", false]])
+  })
+})
