@@ -104,3 +104,11 @@ describe("multimasterObservations", () => {
     expect(multimasterObservations(undefined)).toEqual([])
   })
 })
+
+describe("multimaster export of a plain replica", () => {
+  it("exports no pending frames for mm_status:disabled", () => {
+    const points = multimasterObservations(parseMultimasterInfo(fixture("plain-replica-7895")))
+    expect(points.some((p) => p.name.includes("pending_frames"))).toBe(false)
+    expect(points.find((p) => p.name === "valkey.multimaster.peers.configured")).toBeDefined()
+  })
+})

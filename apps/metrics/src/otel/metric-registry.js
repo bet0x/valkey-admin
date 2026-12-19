@@ -1,3 +1,4 @@
+import { pendingFramesOf } from "valkey-common"
 import * as R from "ramda"
 import { toFiniteNumber } from "../utils/helpers.js"
 
@@ -93,7 +94,7 @@ const bit = (value) => (value ? 1 : 0)
  * node does not report, so an older server exports fewer metrics.
  */
 export const MULTIMASTER_METRICS = [
-  upDown("valkey.multimaster.pending_frames", "{frame}", (n) => n.pendingFrames),
+  upDown("valkey.multimaster.pending_frames", "{frame}", (n) => pendingFramesOf(n)),
   upDown("valkey.multimaster.peers.configured", "{peer}", (n) => n.peersConfigured),
   upDown("valkey.multimaster.peers.connected", "{peer}", (n) => n.peersConnected),
   gauge("valkey.multimaster.ready", "1", (n) => bit(n.ready)),
@@ -170,8 +171,12 @@ export const multimasterObservations = (node) => {
     const value = metric.value(node)
     if (Number.isFinite(value)) points.push({ name: metric.name, value, attributes: NO_ATTRIBUTES })
   }
+  // A plain replica of a multi-master node (`mm_status:disabled`) has no ACK on its link: its pending frames mean nothing.
+  const linkMetrics = node.status === "disabled"
+    ? MULTIMASTER_LINK_METRICS.filter((m) => m.name !== "valkey.multimaster.link.pending_frames")
+    : MULTIMASTER_LINK_METRICS
   for (const link of node.links ?? []) {
-    for (const metric of MULTIMASTER_LINK_METRICS) {
+    for (const metric of linkMetrics) {
       const value = metric.value(link)
       if (Number.isFinite(value)) points.push({ name: metric.name, value, attributes: { [MULTIMASTER_PEER]: link.address } })
     }

@@ -12,6 +12,9 @@ export const accordionDescriptions = {
   dataEffectivenessEvictionMetrics:
         "Tracks key activity, expirations, evictions, and cache hit-rates to assess data efficiency and access performance.",
   messagingMetrics: "Tracks Pub/Sub channels, patterns, and clients to measure real-time activity.",
+  multimasterMetrics:
+        "Multi-master state of this node (INFO multimaster): peer links, frames that wait for an ACK, divergence, "
+        + "flow control, clock skew and state size.",
 }
 
 export const singleMetricDescriptions = {
@@ -107,7 +110,7 @@ export const singleMetricDescriptions = {
     unit: "",
   },
   connected_slaves: {
-    description: "Number of connected replicas.",
+    description: "Number of connected replicas. On a multi-master node it also counts the peers that replicate from this node.",
     unit: "",
   },
   total_connections_received: {
@@ -208,4 +211,19 @@ export const singleMetricDescriptions = {
     description: "Global number of pub/sub pattern with client subscriptions.",
     unit: "",
   },
+  // for multi-master (INFO multimaster)
+  mm_peers_connected: { description: "Peer links that are up.", unit: "" },
+  mm_peers_configured: { description: "Peers configured with REPLICAOF ADD or MULTIMASTER ADD.", unit: "" },
+  mm_pending_frames: {
+    description: "Frames sent to peers that wait for an ACK. Not meaningful on a plain replica of a multi-master node.",
+    unit: "Unit: Frames",
+  },
+  mm_diverged_origins: { description: "Origins whose digest diverged from this node after the same frames.", unit: "" },
+  mm_divergence_detected: { description: "Divergences detected since start.", unit: "" },
+  mm_flow_holding: { description: "1 while flow control holds client writes because a peer link lags.", unit: "" },
+  mm_flow_link_lag_ms: { description: "Apply lag of the lagging peer link that flow control measures.", unit: "Unit: Milliseconds" },
+  mm_clock_skew_us: { description: "Clock of this node minus the median clock of its peers.", unit: "Unit: Microseconds" },
+  mm_ops_entries: { description: "Entries of the logs of partial writes (multi-master-ops-max-entries is the limit).", unit: "" },
+  mvcc_key_clock_entries: { description: "Last-writer-wins clocks of keys that the node keeps.", unit: "" },
+  rreplay_stale_relayed: { description: "Frames relayed after they were already applied (counter since start).", unit: "Unit: Frames" },
 }

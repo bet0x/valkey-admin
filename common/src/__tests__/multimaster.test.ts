@@ -4,6 +4,8 @@ import { readFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import {
+  COUNTER_ALERT_WINDOW_MS,
+  MESH_OPEN_READS,
   buildMeshes,
   digestAgreement,
   infoFields,
@@ -11,12 +13,15 @@ import {
   multimasterHistoryValues,
   multimasterAlerts,
   multimasterFromFields,
+  nextTrend,
   parseInfoList,
+  pendingFramesOf,
   parseMultimasterInfo,
   statusSeverity,
   worstSeverity,
   type MeshReport,
-  type MultimasterNode
+  type MultimasterNode,
+  type MultimasterTrend
 } from "../multimaster"
 
 // Real `INFO replication multimaster` replies of a 3-node multi-master mesh (build 0f3cdac95) and of Valkey 9.2.2.
@@ -74,6 +79,14 @@ describe("parseMultimasterInfo", () => {
     assert.deepStrictEqual(first.unsupported, [])
     assert.strictEqual(second.address, "127.0.0.1:7893")
     assert.strictEqual(second.active, true)
+  })
+
+  it("names the primary stream from master_host and master_port, not from active=1", () => {
+    const [first, second] = node("healthy-7891").links
+    assert.deepStrictEqual([first.primaryStream, second.primaryStream], [true, false])
+    assert.deepStrictEqual(node("healthy-7893").links.map((l) => [l.address, l.active, l.primaryStream]), [
+      ["127.0.0.1:7891", true, true], ["127.0.0.1:7892", true, false],
+    ])
   })
 
   it("reads the peers and the plain replicas of INFO replication", () => {
@@ -230,10 +243,14 @@ describe("multimasterAlerts", () => {
     assert.match(alerts[0].message, /127\.0\.0\.1:7892/)
   })
 
-  it("warns about a silent origin", () => {
+  it("warns about a silent origin with a known address, and marks one with no address as stale (info)", () => {
     const n = node("diverged-7893")
-    const aged = { ...n, origins: n.origins.map((o) => (o.digest === "unknown" ? { ...o, ageSeconds: 120 } : o)) }
-    assert.ok(codes(aged).includes("warning:origin_silent"))
+    const aged = { ...n, origins: n.origins.map((o) => ({ ...o, ageSeconds: 120 })) }
+    const alerts = multimasterAlerts(aged)
+    const silent = alerts.filter((a) => a.code === "origin_silent")
+    const stale = alerts.filter((a) => a.code === "origin_stale")
+    assert.ok(silent.length > 0 && silent.every((a) => a.severity === "warning" && /^127\.0\.0\.1:/.test(a.peer!)))
+    assert.ok(stale.length > 0 && stale.every((a) => a.severity === "info" && /restart/.test(a.message)))
   })
 
   it("warns about a flow hold and names the lagging link", () => {
@@ -243,11 +260,8 @@ describe("multimasterAlerts", () => {
     assert.match(alert.message, /1489 ms of 500 ms, time mark/)
   })
 
-  it("warns about a high queue only with the limit from CONFIG GET", () => {
-    const n = node("flow-hold-7891")
-    assert.ok(!codes(n).includes("warning:pending_high"))
-    assert.ok(codes(n, { "rreplay-pending-max-entries": "4000" }).includes("warning:pending_high"))
-    assert.ok(!codes(n, { "rreplay-pending-max-entries": "0" }).includes("warning:pending_high"))
+  it("raises no alert for a full link queue: the links table shows it against its cap", () => {
+    assert.ok(!codes(node("flow-hold-7891"), { "rreplay-pending-max-entries": "4000" }).some((c) => c.includes("pending")))
   })
 
   it("warns about the op log near its limit", () => {
@@ -268,16 +282,60 @@ describe("multimasterAlerts", () => {
     assert.deepStrictEqual(codes(node("plain-replica-7895")), ["info:replica_of_mm"])
   })
 
-  it("reports sync, dropped frames, stream tag conflicts and older peers", () => {
+  it("reports a sync on a link that is up, and older peers", () => {
     const n = node("healthy-7891")
     const changed: MultimasterNode = {
       ...n,
       links: [{ ...n.links[0], fullsyncRequired: true }, { ...n.links[1], unsupported: ["cover"] }],
-      frames: { ...n.frames, pendingDropped: 3, streamTagConflicts: 1 },
     }
-    assert.deepStrictEqual(codes(changed), [
-      "warning:syncing", "warning:frames_dropped", "warning:stream_tag_conflict", "info:mixed_versions",
-    ])
+    assert.deepStrictEqual(codes(changed), ["warning:syncing", "info:mixed_versions"])
+  })
+
+  it("does not raise syncing for a link that is down", () => {
+    const n = node("link-down-7891")
+    const down = { ...n, links: n.links.map((l) => (l.up ? l : { ...l, fullsyncRequired: true })) }
+    assert.deepStrictEqual(codes(down), ["warning:link_down"])
+  })
+
+  it("raises counter alerts only when the counter grew in the last minute", () => {
+    const n = node("healthy-7891")
+    const burst: MultimasterNode = { ...n, frames: { ...n.frames, pendingDropped: 50, streamTagConflicts: 2 } }
+    const first = nextTrend(undefined, burst, 1_000)
+    assert.deepStrictEqual(multimasterAlerts(burst, null, "n", first), [], "a lifetime counter above 0 is the baseline")
+    const more: MultimasterNode = { ...burst, frames: { ...burst.frames, pendingDropped: 80, streamTagConflicts: 3 } }
+    const grew = nextTrend(first, more, 6_000)
+    assert.deepStrictEqual(grew.framesDroppedGrowth, { at: 6_000, by: 30 })
+    const alerts = multimasterAlerts(more, null, "n", grew)
+    assert.deepStrictEqual(alerts.map((a) => a.code), ["frames_dropped", "stream_tag_conflict"])
+    assert.match(alerts[0].message, /^30 frames .* \(80 since start\)/)
+    const still = nextTrend(grew, more, 6_000 + COUNTER_ALERT_WINDOW_MS)
+    assert.strictEqual(multimasterAlerts(more, null, "n", still).length, 2, "the alert stays for the window")
+    const later = nextTrend(still, more, 6_001 + COUNTER_ALERT_WINDOW_MS)
+    assert.deepStrictEqual(multimasterAlerts(more, null, "n", later), [])
+    assert.strictEqual(nextTrend(later, n, 70_000).framesDroppedGrowth?.at, 6_000, "a restart lowers the counter: no growth")
+  })
+
+  it("raises gc_by_age_only only after mm_mesh_closed:0 holds for several reads", () => {
+    const n = { ...node("healthy-7891"), meshClosed: false }
+    let trend: MultimasterTrend | undefined
+    const seen: string[][] = []
+    for (let i = 0; i < MESH_OPEN_READS; i++) {
+      trend = nextTrend(trend, n, i)
+      seen.push(codes2(n, trend))
+    }
+    assert.deepStrictEqual(seen, [...Array(MESH_OPEN_READS - 1).fill([]), ["info:gc_by_age_only"]])
+    assert.strictEqual(nextTrend(trend, { ...n, meshClosed: true }, 9).meshOpenReads, 0)
+    assert.deepStrictEqual(codes2(n, undefined), [], "one read cannot tell")
+  })
+})
+
+const codes2 = (n: MultimasterNode, trend?: MultimasterTrend) => multimasterAlerts(n, null, "n", trend).map((a) => `${a.severity}:${a.code}`)
+
+describe("pendingFramesOf", () => {
+  it("ignores mm_pending_frames of a plain replica of a multi-master node", () => {
+    assert.strictEqual(pendingFramesOf(node("plain-replica-7895")), undefined)
+    assert.strictEqual(pendingFramesOf(node("flow-hold-7891")), node("flow-hold-7891").pendingFrames)
+    assert.strictEqual(multimasterHistoryValues(node("plain-replica-7895")).pending_frames, undefined)
   })
 })
 

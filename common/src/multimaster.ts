@@ -58,8 +58,14 @@ export interface MultimasterLink {
   /** `up`, `down` or `disconnected`. */
   state: string
   up: boolean
-  /** The link of the replication stream of this node (the primary of its stream), not a forward link. */
+  /** `active=1` of the line. The server sets it on every connected link, so it does not name the primary stream. */
   active: boolean
+  /**
+   * The link to the primary of the replication stream of this node:
+   * `master_host` and `master_port` of INFO replication. The other links are
+   * forward links.
+   */
+  primaryStream: boolean
   offset?: number
   /** Seconds since the last I/O on the link. */
   lastIoSeconds?: number
@@ -237,6 +243,14 @@ export interface MultimasterNode {
   metrics: Record<string, number>
 }
 
+/**
+ * `mm_pending_frames` of a node, or undefined on a plain replica of a
+ * multi-master node (`mm_status:disabled`): there the counter grows with the
+ * load and has no ACK to clear it, so it does not mean frames that wait (val-specs T-243).
+ */
+export const pendingFramesOf = (node: MultimasterNode): number | undefined =>
+  (node.status === "disabled" ? undefined : node.pendingFrames)
+
 /** Fields of an INFO text, all sections in one map, as `parseInfo` does. */
 export const infoFields = (text: string): Record<string, string> => {
   const fields: Record<string, string> = Object.create(null)
@@ -289,6 +303,7 @@ const toLink = ([index, value]: [number, string]): MultimasterLink => {
     state: f.state ?? "unknown",
     up: f.state === "up",
     active: flag(f.active),
+    primaryStream: false,
     offset: toNumber(f.offset),
     lastIoSeconds: toNumber(f.last_io_seconds_ago),
     replayLagMs: toNumber(f.replay_lag_ms),
@@ -392,6 +407,10 @@ export const multimasterFromFields = (fields: Record<string, string>): Multimast
   if (status === undefined) return undefined
   const num = (key: string) => toNumber(fields[key])
   const isCluster = fields.mm_cluster_peer_clusters !== undefined
+  const primaryHost = fields.master_host
+  const primaryPort = toNumber(fields.master_port)
+  const withStream = (link: MultimasterLink): MultimasterLink =>
+    ({ ...link, primaryStream: link.host === primaryHost && link.port === primaryPort })
   return {
     status,
     severity: statusSeverity(status),
@@ -410,7 +429,7 @@ export const multimasterFromFields = (fields: Record<string, string>): Multimast
     meshClosed: fields.mm_mesh_closed === undefined ? undefined : flag(fields.mm_mesh_closed),
     aofReplyBlocking: text(fields.mm_aof_reply_blocking),
     ownerRole: text(fields.mm_owner_role),
-    links: indexedLines(fields, /^master_(\d+)$/).map(toLink),
+    links: indexedLines(fields, /^master_(\d+)$/).map(toLink).map(withStream),
     replicas: indexedLines(fields, /^slave(\d+)$/).map(toReplica),
     origins: indexedLines(fields, /^mm_origin_(\d+)$/).map(toOrigin),
     autoMeshEntries: indexedLines(fields, /^mm_auto_mesh_(\d+)$/).map(toMeshEntry),
@@ -607,7 +626,7 @@ export const MULTIMASTER_CONFIG_NAMES: readonly string[] = MULTIMASTER_CONFIGS.m
 
 export type MultimasterAlertCode =
   | "diverged" | "queue_full" | "clock_skew_refusing" | "link_down" | "no_peers" | "syncing" | "flow_hold" | "clock_skew"
-  | "pending_high" | "ops_log_high" | "origin_silent" | "frames_dropped" | "stream_tag_conflict" | "config_mismatch"
+  | "ops_log_high" | "origin_silent" | "origin_stale" | "frames_dropped" | "stream_tag_conflict" | "config_mismatch"
   | "mixed_versions" | "gc_by_age_only" | "replica_of_mm"
 
 export interface MultimasterAlert {
@@ -624,8 +643,50 @@ export interface MultimasterAlert {
 export const CLOCK_SKEW_WARN_US = 1_000_000
 /** An origin with no progress for this long is silent: GC by progress waits for it. */
 export const ORIGIN_SILENT_SECONDS = 60
-/** Share of `rreplay-pending-max-entries` above which a link queue is high. */
-export const PENDING_HIGH_SHARE = 0.5
+/** A counter alert (dropped frames, stream tag conflicts) stays this long after the counter grew. */
+export const COUNTER_ALERT_WINDOW_MS = 60_000
+/** `mm_mesh_closed:0` must hold for this many reads before the `gc_by_age_only` alert: it is 0 for a moment after a load. */
+export const MESH_OPEN_READS = 3
+
+/**
+ * What changed between the reads of one node: the counters that alerts use
+ * when they grow (a counter since start that is above 0 says nothing about
+ * now), and how many reads in a row had `mm_mesh_closed:0`.
+ */
+export interface MultimasterTrend {
+  /** Epoch ms of the last read. */
+  at: number
+  /** `upstream_runtime_replay_pending_dropped` + `rreplay_ranges_overflow`. */
+  framesDropped: number
+  streamTagConflicts: number
+  /** The last growth of `framesDropped`: when, and by how much. */
+  framesDroppedGrowth?: { at: number; by: number }
+  streamTagConflictsGrowth?: { at: number; by: number }
+  /** Reads in a row with `mm_mesh_closed:0`. */
+  meshOpenReads: number
+}
+
+const growth = (before: number | undefined, now: number, at: number, last?: { at: number; by: number }) =>
+  (before !== undefined && now > before ? { at, by: now - before } : last)
+
+/** The trend of a node after one more read at `at` (epoch ms). The first read is the baseline: nothing grew. */
+export const nextTrend = (previous: MultimasterTrend | undefined, node: MultimasterNode, at: number): MultimasterTrend => {
+  const framesDropped = (node.frames.pendingDropped ?? 0) + (node.frames.rangesOverflow ?? 0)
+  const streamTagConflicts = node.frames.streamTagConflicts ?? 0
+  const dropped = growth(previous?.framesDropped, framesDropped, at, previous?.framesDroppedGrowth)
+  const tags = growth(previous?.streamTagConflicts, streamTagConflicts, at, previous?.streamTagConflictsGrowth)
+  return {
+    at,
+    framesDropped,
+    streamTagConflicts,
+    ...(dropped && { framesDroppedGrowth: dropped }),
+    ...(tags && { streamTagConflictsGrowth: tags }),
+    meshOpenReads: node.meshClosed === false ? (previous?.meshOpenReads ?? 0) + 1 : 0,
+  }
+}
+
+const recent = (trend: MultimasterTrend, g: { at: number; by: number } | undefined) =>
+  g !== undefined && trend.at - g.at <= COUNTER_ALERT_WINDOW_MS
 /** Share of `multi-master-ops-max-entries` above which the op log is high. */
 export const OPS_HIGH_SHARE = 0.8
 
@@ -648,6 +709,7 @@ export const multimasterAlerts = (
   node: MultimasterNode,
   configs?: Record<string, string> | null,
   address?: string,
+  trend?: MultimasterTrend,
 ): MultimasterAlert[] => {
   const alerts: MultimasterAlert[] = []
   const add = (alert: Omit<MultimasterAlert, "node">) => alerts.push({ ...alert, ...(address && { node: address }) })
@@ -688,7 +750,9 @@ export const multimasterAlerts = (
     add({
       code: "link_down",
       severity: node.peersConnected === 0 && node.peersConfigured > 0 ? "critical" : "warning",
-      message: `The link to ${link.address} is ${link.state}. The node keeps its writes for the peer (${link.pendingFrames} frames wait).`,
+      message: node.status === "disabled"
+        ? `The link to the primary ${link.address} is ${link.state}.`
+        : `The link to ${link.address} is ${link.state}. The node keeps its writes for the peer (${link.pendingFrames} frames wait).`,
       peer: link.address,
     })
   }
@@ -696,7 +760,7 @@ export const multimasterAlerts = (
     add({ code: "no_peers", severity: "warning", message: "No peer is configured (REPLICAOF ADD or MULTIMASTER ADD)." })
   }
 
-  const syncing = node.links.filter((link) => link.fullsyncRequired || link.repairPending)
+  const syncing = node.links.filter((link) => link.up && (link.fullsyncRequired || link.repairPending))
   for (const link of syncing) {
     add({
       code: "syncing",
@@ -723,17 +787,6 @@ export const multimasterAlerts = (
     })
   }
 
-  const pendingMax = configNumber("rreplay-pending-max-entries")
-  if (pendingMax !== undefined && pendingMax > 0) {
-    for (const link of node.links.filter((l) => l.pendingFrames > pendingMax * PENDING_HIGH_SHARE)) {
-      add({
-        code: "pending_high",
-        severity: "warning",
-        message: `${link.pendingFrames} frames to ${link.address} wait for an ACK (limit ${pendingMax}).`,
-        peer: link.address,
-      })
-    }
-  }
   const opsMax = configNumber("multi-master-ops-max-entries")
   const opsEntries = node.stateSize.opsEntries
   if (opsMax !== undefined && opsMax > 0 && opsEntries !== undefined && opsEntries > opsMax * OPS_HIGH_SHARE) {
@@ -741,20 +794,32 @@ export const multimasterAlerts = (
   }
 
   for (const origin of node.origins.filter((o) => (o.ageSeconds ?? 0) >= ORIGIN_SILENT_SECONDS)) {
-    const name = originAddress(node, origin.id) ?? shortId(origin.id)
+    const known = originAddress(node, origin.id)
+    if (known === undefined) {
+      add({
+        code: "origin_stale",
+        severity: "info",
+        message: `Stale origin ${shortId(origin.id)} (an old id after a restart?): no link names it and it has made no progress for ${origin.ageSeconds} s. GC by progress waits for it.`,
+        peer: shortId(origin.id),
+      })
+      continue
+    }
     add({
       code: "origin_silent",
       severity: "warning",
-      message: `No progress from origin ${name} for ${origin.ageSeconds} s. GC by progress waits for it; remove a node that is gone (REPLICAOF REMOVE).`,
-      peer: name,
+      message: `No progress from origin ${known} for ${origin.ageSeconds} s. GC by progress waits for it; remove a node that is gone (REPLICAOF REMOVE).`,
+      peer: known,
     })
   }
 
-  const dropped = (node.frames.pendingDropped ?? 0) + (node.frames.rangesOverflow ?? 0)
-  if (dropped > 0) {
-    add({ code: "frames_dropped", severity: "warning", message: `Frames were dropped from a queue or a range table since start (pending dropped ${node.frames.pendingDropped ?? 0}, ranges overflow ${node.frames.rangesOverflow ?? 0}). The node repairs them with a sync.` })
+  if (trend && recent(trend, trend.framesDroppedGrowth)) {
+    add({
+      code: "frames_dropped",
+      severity: "warning",
+      message: `${trend.framesDroppedGrowth!.by} frames were dropped from a link queue or a range table in the last minute (${trend.framesDropped} since start). The node repairs them with a sync.`,
+    })
   }
-  if ((node.frames.streamTagConflicts ?? 0) > 0) {
+  if (trend && recent(trend, trend.streamTagConflictsGrowth)) {
     add({
       code: "stream_tag_conflict",
       severity: "warning",
@@ -766,7 +831,7 @@ export const multimasterAlerts = (
   for (const link of older) {
     add({ code: "mixed_versions", severity: "info", message: `Peer ${link.address} does not support: ${link.unsupported.join(", ")} (an older version).`, peer: link.address })
   }
-  if (node.meshClosed === false && node.peersConfigured > 0 && node.status !== "disabled") {
+  if (node.meshClosed === false && (trend?.meshOpenReads ?? 0) >= MESH_OPEN_READS && node.peersConfigured > 0 && node.status !== "disabled") {
     add({
       code: "gc_by_age_only",
       severity: "info",
@@ -784,6 +849,8 @@ export interface MeshReport {
   address: string
   node: MultimasterNode
   configs?: Record<string, string> | null
+  /** The trend of the node over the reads of this connection, for the counter alerts. */
+  trend?: MultimasterTrend
 }
 
 /** Alerts that need more than one node: configs that must be equal and differ. */
@@ -925,7 +992,7 @@ export const digestAgreement = (reports: MeshReport[]): DigestAgreement => {
   }
   return {
     groups: [...groups.entries()].map(([digest, addresses]) => ({ digest, addresses })),
-    comparable: reports.length > 1 && reports.every(({ node }) => node.synced && node.pendingFrames === 0),
+    comparable: reports.length > 1 && reports.every(({ node }) => node.synced && pendingFramesOf(node) === 0),
     agree: groups.size <= 1,
   }
 }
@@ -971,7 +1038,7 @@ export type MultimasterHistoryMetric = (typeof MULTIMASTER_HISTORY_METRICS)[numb
 
 /** The history values of one node at one time, from its INFO. */
 export const multimasterHistoryValues = (node: MultimasterNode): Record<MultimasterHistoryMetric, number | undefined> => ({
-  pending_frames: node.pendingFrames,
+  pending_frames: pendingFramesOf(node),
   peers_connected: node.peersConnected,
   peers_configured: node.peersConfigured,
   links_down: node.links.filter((link) => !link.up).length,

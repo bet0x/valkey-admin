@@ -146,6 +146,11 @@ export const METRICS_MAX_RETRIES = 10
 // Compare CPU samples collected roughly 5 seconds apart
 export const CLUSTER_DATA_POLL_INTERVAL_MS = 5000
 
+// The multi-master state of each multi-master connection: every 5 s while a
+// Multi-Master page is open, else every 30 s for the sidebar dot and the badges.
+export const MULTIMASTER_POLL_INTERVAL_MS = 5000
+export const MULTIMASTER_BACKGROUND_POLL_INTERVAL_MS = 30000
+
 // Utilization bands for cluster topology node metrics.
 // Memory is a share of the node's limit; CPU is a share of one core.
 export const MEMORY_HIGH_THRESHOLD = 90
