@@ -212,18 +212,34 @@ describe("Multi-Master page of the demo (5 connections by service name)", () => 
     expect(screen.getAllByRole("columnheader").map((h) => h.textContent)).toEqual(["Config", "replica:6379", "Nodes"])
   })
 
-  it("shows the live traffic in text: frames per second on each link, bytes per second to the replica, ops per second", () => {
+  it("shows the live traffic in text: one label per link with both rates, bytes per second to the replica, ops per second", () => {
     const store = loaded()
     for (const name of DEMO_NODES) store.dispatch(multimasterFulfilled(demoLaterPayload(name, 1, {}, CONFIGS)))
+    store.dispatch(multimasterFulfilled(demoLaterPayload("mm1", 2, {}, CONFIGS)))
     renderDemo(store, "mm1")
     const graph = screen.getByTestId("mesh-graph")
     const labels = within(graph).getAllByTestId("link-label")
-    expect(labels).toHaveLength(6)
-    for (const label of labels) expect(label).toHaveTextContent(/^5K f\/s · 0 ms · \d+/)
-    expect(labels[0]).toHaveTextContent(/sends 5,000 frames per second to/)
+    expect(labels).toHaveLength(3)
+    for (const label of labels) expect(label).toHaveTextContent(/^5\.0K ⇄ 5\.0K f\/s/)
+    expect(labels.map((l) => l.textContent).join(" ")).toMatch(/mm1:6379 → mm2:6379: 5,000 frames per second, link up, apply lag 0 ms/)
     expect(within(graph).getByTestId("replica-rate")).toHaveTextContent("1M B/s")
     expect(within(graph).getAllByText("40K ops/s")).toHaveLength(4)
-    expect(within(graph).getByTestId("mesh-flow")).toBeInTheDocument()
+    expect(within(graph).getAllByTestId("ops-sparkline")).toHaveLength(1)
+    expect(within(graph).getByTestId("mesh-flow")).toHaveAttribute("data-style", "particles")
+  })
+
+  it("adds the frames without ACK to a label only when they are not 0", () => {
+    const store = loaded()
+    for (const name of DEMO_NODES) {
+      const later = demoLaterPayload(name, 1, {}, CONFIGS)
+      const node = later.nodes[0].multimaster
+      if (node) node.links = node.links.map((l) => ({ ...l, pendingFrames: name === "mm2" ? 7 : 0 }))
+      store.dispatch(multimasterFulfilled(later))
+    }
+    renderDemo(store, "mm1")
+    const texts = within(screen.getByTestId("mesh-graph")).getAllByTestId("link-label").map((l) => l.textContent!.split(". ")[0])
+    expect(texts.filter((t) => t.includes("7 pending"))).toHaveLength(2)
+    expect(texts.filter((t) => t.includes("pending"))).toHaveLength(2)
   })
 
   it("marks the links of a node whose client writes flow control holds", () => {
@@ -236,14 +252,35 @@ describe("Multi-Master page of the demo (5 connections by service name)", () => 
     renderDemo(store, "mm1")
     const held = within(screen.getByTestId("mesh-graph")).getAllByTestId("link-label").filter((l) => l.textContent!.startsWith("hold · "))
     expect(held).toHaveLength(2)
-    for (const label of held) expect(label.title).toMatch(/^mm2:6379 sends .*flow control holds its client writes$/)
+    for (const label of held) expect(label).toHaveTextContent(/mm2:6379 → [^:]+:6379: .*flow control holds its client writes/)
   })
 
   it("shows no rate before the second read", () => {
     renderDemo(loaded(), "mm1")
     const graph = screen.getByTestId("mesh-graph")
-    for (const label of within(graph).getAllByTestId("link-label")) expect(label).not.toHaveTextContent("f/s ·")
+    for (const label of within(graph).getAllByTestId("link-label")) expect(label).toHaveTextContent(/^— ⇄ — f\/s/)
     expect(within(graph).queryByTestId("replica-rate")).toBeNull()
+  })
+
+  it("keeps the traffic style in local storage", () => {
+    localStorage.removeItem("valkey-admin.multimaster.graph-motion")
+    const { unmount } = renderDemo(loaded(), "mm1")
+    fireEvent.click(within(screen.getByTestId("motion-switch")).getByText("Flow"))
+    expect(screen.getByTestId("mesh-flow")).toHaveAttribute("data-style", "flow")
+    expect(localStorage.getItem("valkey-admin.multimaster.graph-motion")).toBe("flow")
+    unmount()
+    renderDemo(loaded(), "mm1")
+    expect(screen.getByTestId("mesh-flow")).toHaveAttribute("data-style", "flow")
+    localStorage.removeItem("valkey-admin.multimaster.graph-motion")
+  })
+
+  it("keeps the graph still when the system asks for reduced motion", () => {
+    const matchMedia = window.matchMedia
+    window.matchMedia = ((query: string) => ({ ...matchMedia(query), matches: query.includes("reduce") })) as typeof window.matchMedia
+    renderDemo(loaded(), "mm1")
+    expect(screen.getByTestId("motion-switch")).toHaveTextContent("reduced motion")
+    expect(screen.getByTestId("mesh-flow")).toHaveAttribute("data-style", "off")
+    window.matchMedia = matchMedia
   })
 
   it("shows the primary of a replica with Connect when no member is connected", () => {

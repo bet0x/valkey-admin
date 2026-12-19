@@ -1,10 +1,15 @@
 import { BookCopy, Plug, Server } from "lucide-react"
+import { useEffect, useRef, useState } from "react"
 import { statusSeverity, type MeshEdge, type MeshMember, type MultimasterLink } from "@common/src/multimaster.ts"
 import { Button } from "../ui/button"
+import { ButtonGroup } from "../ui/button-group"
+import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip"
 import { MeshFlow, type FlowLane } from "./mesh-flow"
+import { MOTION_STYLES, useMotionStyle, type MotionStyle } from "./use-motion-style"
 import { StatusBadge } from "./mm-ui"
 import {
-  flowOf, fmtNumber, fmtRate, laneRate, linkTone, pairsOf, rateWords, replicaRate, shortOrigin, type LinkTone
+  flowOf, fmtCompact, fmtNumber, fmtRate, fmtUsAsMs, laneRate, linkTone, pairsOf, rateWords, replicaRate, shortOrigin, weightOf,
+  type LinkTone
 } from "./mm-model"
 import type { ConnectionReport, MeshView } from "@/state/valkey-features/multimaster/multimasterSelectors"
 import type { NodeTraffic } from "@/state/valkey-features/multimaster/multimasterSlice"
@@ -17,60 +22,31 @@ const STROKE: Record<LinkTone, string> = {
   none: "stroke-muted-foreground",
 }
 
-const LABEL: Record<LinkTone, string> = {
+const LABEL_BASE = "absolute -translate-x-1/2 -translate-y-1/2 px-2 py-px rounded-full border text-[11px] font-mono whitespace-nowrap shadow-xs"
+
+const LABEL: Record<LinkTone | "hold", string> = {
   up: "border-input bg-white dark:bg-tw-dark-primary text-muted-foreground",
-  syncing: "border-yellow-500 bg-yellow-50 dark:bg-yellow-500/10 text-yellow-700 dark:text-yellow-400",
+  syncing: "border-yellow-500 bg-yellow-50 dark:bg-tw-dark-primary text-yellow-700 dark:text-yellow-400",
   down: "border-destructive bg-white dark:bg-tw-dark-primary text-destructive",
-  none: "",
+  none: "border-dashed border-muted-foreground bg-white dark:bg-tw-dark-primary text-muted-foreground",
+  hold: "border-orange-500 bg-orange-50 dark:bg-tw-dark-primary text-orange-700 dark:text-orange-400",
 }
 
-const HOLD_LABEL = "border-orange-500 bg-orange-50 dark:bg-orange-500/10 text-orange-700 dark:text-orange-400"
+const WARN_TEXT = "text-yellow-700 dark:text-yellow-400"
 
-/**
- * The text of one half of a line: frames per second that the node sends, apply
- * lag and frames without ACK (with `hold` while flow control holds the writes
- * of the node), or the state of a link that is down.
- */
-const linkLabel = (link: MultimasterLink, perSec: number | undefined, held: boolean) =>
-  link.up
-    ? [
-      held ? "hold" : undefined,
-      perSec !== undefined ? fmtRate(perSec, "f/s") : undefined,
-      `${fmtNumber(link.replayLagMs ?? 0)} ms`,
-      fmtNumber(link.pendingFrames),
-    ].filter(Boolean).join(" · ")
-    : `${link.state} · ${fmtNumber(link.pendingFrames)} kept`
-
-/** The ops per second of a node over the last minute, as a small line. */
-function Sparkline({ ops }: { ops: NodeTraffic["ops"] }) {
-  if (ops.length < 2) return null
-  const first = ops[0].at
-  const span = Math.max(1, ops[ops.length - 1].at - first)
-  const top = Math.max(1, ...ops.map((o) => o.value))
-  const points = ops.map((o) => `${((o.at - first) / span) * 60},${14 - (o.value / top) * 12}`).join(" ")
-  return (
-    <svg aria-hidden className="inline-block align-middle" height="14" viewBox="0 0 60 14" width="60">
-      <polyline className="stroke-primary" fill="none" points={points} strokeWidth={1.2} vectorEffect="non-scaling-stroke" />
-    </svg>
-  )
-}
-
-/** The ops per second of a node and its sparkline; the number stays readable for screen readers. */
-function NodeOps({ traffic }: { traffic?: NodeTraffic }) {
-  const now = traffic?.ops.at(-1)?.value
-  if (now === undefined) return null
-  return (
-    <div className="flex items-center justify-center gap-1 text-[11px] text-muted-foreground" title={rateWords(now, "operations")}>
-      <span className="font-mono">{fmtRate(now, "ops/s")}</span>
-      <Sparkline ops={traffic!.ops} />
-    </div>
-  )
-}
+/** Below this width of the graph, the boxes are smaller. */
+const COMPACT_WIDTH = 640
+/** Below this width, the boxes show only the address and the status, and the rates are in the links table. */
+const NARROW_WIDTH = 520
 
 type Point = { x: number; y: number }
+type Size = { w: number; h: number }
 
 /** The circle of the members, in % of the box: smaller with read replicas, which sit outside it. */
-const circleOf = (withReplicas: boolean) => (withReplicas ? { cy: 52, rx: 28, ry: 22 } : { cy: 50, rx: 36, ry: 34 })
+const circleOf = (withReplicas: boolean) => (withReplicas ? { cy: 57, rx: 30, ry: 23 } : { cy: 50, rx: 34, ry: 32 })
+
+/** Pixels from a primary to its read replicas. */
+const REPLICA_DISTANCE = 185
 
 /** Positions of the members on a circle, in % of the box. */
 const layout = (count: number, withReplicas: boolean): Point[] => {
@@ -82,15 +58,106 @@ const layout = (count: number, withReplicas: boolean): Point[] => {
   })
 }
 
-/** The position of the `index`-th of `count` read replicas of a primary: out from the center, beyond the primary. */
-const replicaPoint = (primary: Point, index: number, count: number): Point => {
-  const dx = primary.x - 50
-  const dy = primary.y - circleOf(true).cy
+/**
+ * The position of the `index`-th of `count` read replicas of a primary:
+ * `REPLICA_DISTANCE` px out from the center, beyond the primary.
+ */
+const replicaPoint = (primary: Point, index: number, count: number, size: Size): Point => {
+  const dx = ((primary.x - 50) / 100) * size.w
+  const dy = ((primary.y - circleOf(true).cy) / 100) * size.h
   const base = Math.abs(dx) < 1 && Math.abs(dy) < 1 ? Math.PI / 2 : Math.atan2(dy, dx)
-  const angle = base + (index - (count - 1) / 2) * 0.5
-  const x = primary.x + 16 * Math.cos(angle)
-  const y = primary.y + 22 * Math.sin(angle)
-  return { x: Math.min(90, Math.max(10, x)), y: Math.min(94, Math.max(6, y)) }
+  const angle = base + (index - (count - 1) / 2) * 0.6
+  const x = primary.x + ((REPLICA_DISTANCE * Math.cos(angle)) / size.w) * 100
+  const y = primary.y + ((REPLICA_DISTANCE * Math.sin(angle)) / size.h) * 100
+  return { x: Math.min(90, Math.max(10, x)), y: Math.min(94, Math.max(7, y)) }
+}
+
+/** A box in px: its center and half sizes. */
+type Rect = { x: number; y: number; hw: number; hh: number }
+
+const overlap = (r: Rect, q: Rect, gap: number) => Math.abs(r.x - q.x) < r.hw + q.hw + gap && Math.abs(r.y - q.y) < r.hh + q.hh + gap
+
+/** Whether the segment `p`-`q` (px) crosses the box `r` grown by `gap`, tested at 32 points. */
+const crosses = (r: Rect, p: Point, q: Point, gap: number) => {
+  for (let i = 0; i <= 32; i++) {
+    const x = p.x + ((q.x - p.x) * i) / 32
+    const y = p.y + ((q.y - p.y) * i) / 32
+    if (Math.abs(x - r.x) < r.hw + gap && Math.abs(y - r.y) < r.hh + gap) return true
+  }
+  return false
+}
+
+/** The width in px of a label of `chars` characters. */
+const labelWidth = (chars: number) => chars * 6.7 + 18
+
+/**
+ * Where a label of `chars` characters goes for the line `a`-`b` (in % of the
+ * box of `size`): next to the line, at its middle first, then nearer one end,
+ * on the side away from the center first. It must stay in the box, clear the
+ * boxes and labels in `taken`, and clear the other lines in `lines`; it
+ * always clears its own line, its lanes and its dots. The first place that
+ * fits wins, else the first place.
+ */
+const placeLabel = (a: Point, b: Point, chars: number, size: Size, taken: Rect[], lines: [Point, Point][]): Rect => {
+  const pa = { x: (a.x / 100) * size.w, y: (a.y / 100) * size.h }
+  const pb = { x: (b.x / 100) * size.w, y: (b.y / 100) * size.h }
+  const dx = pb.x - pa.x
+  const dy = pb.y - pa.y
+  const length = Math.hypot(dx, dy) || 1
+  let nx = -dy / length
+  let ny = dx / length
+  const mx = (pa.x + pb.x) / 2 - size.w / 2
+  const my = (pa.y + pb.y) / 2 - size.h / 2
+  if (nx * mx + ny * my < 0 || (Math.abs(nx * mx + ny * my) < 1e-6 && ny > 0)) {
+    nx = -nx
+    ny = -ny
+  }
+  const hw = labelWidth(chars) / 2
+  const hh = 10
+  const away = Math.abs(nx) * hw + Math.abs(ny) * hh + 8
+  const others = lines.map(([p, q]) => [
+    { x: (p.x / 100) * size.w, y: (p.y / 100) * size.h }, { x: (q.x / 100) * size.w, y: (q.y / 100) * size.h },
+  ] as const).filter(([p, q]) => !((p.x === pa.x && p.y === pa.y && q.x === pb.x && q.y === pb.y)
+    || (p.x === pb.x && p.y === pb.y && q.x === pa.x && q.y === pa.y)))
+  const candidates = [0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8].flatMap((t) => [1, -1].map((side): Rect => ({
+    x: pa.x + dx * t + side * nx * away, y: pa.y + dy * t + side * ny * away, hw, hh,
+  })))
+  const fits = (c: Rect) => c.x - c.hw >= 0 && c.x + c.hw <= size.w && c.y - c.hh >= 0 && c.y + c.hh <= size.h
+    && !taken.some((r) => overlap(c, r, 4)) && !others.some(([p, q]) => crosses(c, p, q, 3))
+  return candidates.find(fits) ?? candidates[0]
+}
+
+/** The ops per second of a node over the last minute, as an area scaled to the window, with a floor of 20% of the top. */
+function Sparkline({ ops }: { ops: NodeTraffic["ops"] }) {
+  if (ops.length < 2) return <div className="h-[18px]" />
+  const values = ops.map((o) => o.value)
+  const min = Math.min(...values)
+  const max = Math.max(...values)
+  const span = Math.max(max - min, max * 0.2, 1)
+  const low = Math.max(0, (max + min) / 2 - span / 2)
+  const first = ops[0].at
+  const width = Math.max(1, ops[ops.length - 1].at - first)
+  const line = ops.map((o) => `${(((o.at - first) / width) * 100).toFixed(2)},${(17 - ((o.value - low) / span) * 15).toFixed(2)}`).join(" ")
+  return (
+    <svg aria-hidden className="block w-full h-[18px]" data-testid="ops-sparkline" preserveAspectRatio="none" viewBox="0 0 100 18">
+      <polygon className="fill-primary/15" points={`0,18 ${line} 100,18`} />
+      <polyline className="stroke-primary" fill="none" points={line} strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+    </svg>
+  )
+}
+
+/** Two rows of a box: the ops per second of the node, readable for screen readers, then its sparkline. */
+function NodeOps({ traffic }: { traffic?: NodeTraffic }) {
+  const now = traffic?.ops.at(-1)?.value
+  if (now === undefined) return null
+  return (
+    <>
+      <div className="font-mono text-[11px] text-muted-foreground leading-4" title={rateWords(now, "operations")}>
+        {fmtRate(now, "ops/s")}
+      </div>
+      <div className="px-1"><Sparkline ops={traffic!.ops} /></div>
+    </>
+  )
 }
 
 interface MeshGraphProps {
@@ -102,26 +169,59 @@ interface MeshGraphProps {
   onConnect?: (address: string) => void
 }
 
-function MemberCard({ member, own, error, onConnect, traffic }: {
+/**
+ * The box of a node, in rows: address, origin id (members), ops per second,
+ * sparkline, then the status or the Connect button.
+ */
+function MemberCard({ member, own, error, onConnect, traffic, compact, narrow }: {
   member: MeshMember; own: boolean; error?: string; onConnect?: (address: string) => void; traffic?: NodeTraffic
+  compact: boolean; narrow: boolean
 }) {
   const reporting = member.reportKey !== undefined
+  const address = member.address ?? "unknown address"
+  if (narrow) {
+    return (
+      <div
+        className={cn(
+          "flex flex-col items-center gap-0.5 w-24 px-1 py-1 rounded-md border bg-white dark:bg-tw-dark-primary shadow-xs",
+          reporting ? (member.kind === "replica" ? "border-input" : "border-primary") : "border-dashed border-muted-foreground",
+          own && "ring-2 ring-primary/50",
+        )}
+        data-kind={member.kind === "replica" ? "replica" : undefined}
+        data-member={member.address ?? member.id}
+      >
+        <span className="w-full truncate text-center font-mono text-[11px] font-semibold" title={address}>{address}</span>
+        {member.kind === "replica" ? (
+          <span className="text-[10px] text-muted-foreground">read replica</span>
+        ) : reporting && member.status ? (
+          <StatusBadge status={member.status} />
+        ) : member.address && onConnect ? (
+          <Button className="h-6 px-2 text-[11px]" onClick={() => onConnect(member.address!)} size="sm" variant="outline">
+            <Plug size={10} /> Connect
+          </Button>
+        ) : (
+          <span className="text-[10px] text-muted-foreground">not connected</span>
+        )}
+      </div>
+    )
+  }
   if (member.kind === "replica") {
     return (
       <div
         className={cn(
-          "min-w-32 px-2 py-1 rounded-md border bg-white dark:bg-tw-dark-primary text-center shadow-xs",
+          "flex flex-col gap-0.5 px-2 py-1 rounded-md border bg-white dark:bg-tw-dark-primary text-center shadow-xs",
+          compact ? "w-32" : "w-40",
           reporting ? "border-input" : "border-dashed border-muted-foreground",
           own && "ring-2 ring-primary/60 border-primary",
         )}
         data-kind="replica"
         data-member={member.address ?? member.id}
       >
-        <div className="flex items-center justify-center gap-1 font-mono text-xs font-semibold">
-          <BookCopy size={12} />
-          {member.address ?? "unknown address"}
+        <div className="flex items-center justify-center gap-1 font-mono text-xs font-semibold min-w-0" title={address}>
+          <BookCopy className="shrink-0" size={12} />
+          <span className="truncate">{address}</span>
         </div>
-        <div className="text-[11px] text-muted-foreground">
+        <div className="text-[11px] text-muted-foreground leading-4">
           read replica{own ? " · this connection" : reporting ? "" : " · not connected"}
         </div>
         <NodeOps traffic={traffic} />
@@ -132,7 +232,8 @@ function MemberCard({ member, own, error, onConnect, traffic }: {
   return (
     <div
       className={cn(
-        "min-w-40 px-3 py-2 rounded-md border-2 bg-white dark:bg-tw-dark-primary text-center shadow-xs",
+        "flex flex-col gap-0.5 px-3 py-2 rounded-md border-2 bg-white dark:bg-tw-dark-primary text-center shadow-xs",
+        compact ? "w-36 px-2" : "w-48",
         !reporting && "border-dashed border-muted-foreground",
         reporting && severity === "ok" && "border-primary",
         reporting && severity === "info" && "border-input",
@@ -142,11 +243,14 @@ function MemberCard({ member, own, error, onConnect, traffic }: {
       )}
       data-member={member.address ?? member.id}
     >
-      <div className="flex items-center justify-center gap-1 font-mono text-sm font-semibold">
-        <Server size={14} />
-        {member.address ?? "unknown address"}
+      <div
+        className={cn("flex items-center justify-center gap-1 font-mono font-semibold min-w-0", compact ? "text-xs" : "text-sm")}
+        title={address}
+      >
+        <Server className="shrink-0" size={14} />
+        <span className="truncate">{address}</span>
       </div>
-      <div className="font-mono text-xs text-muted-foreground">{shortOrigin(member.originId)}</div>
+      <div className="font-mono text-xs text-muted-foreground leading-4">{shortOrigin(member.originId)}</div>
       <NodeOps traffic={traffic} />
       <div className="mt-1 flex justify-center">
         {reporting && member.status ? (
@@ -168,16 +272,114 @@ function MemberCard({ member, own, error, onConnect, traffic }: {
   )
 }
 
+/** One direction of a pair, for the label and its tooltip. */
+interface Direction {
+  from: string
+  to: string
+  link?: MultimasterLink
+  perSec?: number
+  held: boolean
+}
+
+/** The details of one direction, for the tooltip and screen readers. */
+const directionWords = (d: Direction) => {
+  if (!d.link) return `${d.from} → ${d.to}: no report (${d.from} is not connected)`
+  const parts = [
+    rateWords(d.perSec, "frames"),
+    `link ${d.link.state}`,
+    `apply lag ${fmtNumber(d.link.replayLagMs ?? 0)} ms`,
+    `${fmtNumber(d.link.pendingFrames)} frames without ACK`,
+    `backlog ${fmtNumber(d.link.backlog)}`,
+    `RTT ${fmtUsAsMs(d.link.clockRttUs)}`,
+  ]
+  if (d.held) parts.push("flow control holds its client writes")
+  return `${d.from} → ${d.to}: ${parts.join(", ")}`
+}
+
+/**
+ * The parts of the label of a pair: frames per second each way, the left
+ * member first; the largest apply lag and the frames without ACK when they
+ * are not 0; and `down`, `sync` or `hold` when a half is so. `chars` is the
+ * length of the visible text.
+ */
+const pairParts = (forward: Direction, back: Direction) => {
+  const tones = [forward.link, back.link].map((l) => linkTone(l))
+  const tone: LinkTone | "hold" = tones.includes("down") ? "down" : tones.includes("syncing") ? "syncing"
+    : forward.held || back.held ? "hold" : tones.includes("none") ? "none" : "up"
+  const lag = Math.max(forward.link?.replayLagMs ?? 0, back.link?.replayLagMs ?? 0)
+  const pending = (forward.link?.pendingFrames ?? 0) + (back.link?.pendingFrames ?? 0)
+  const flag = tone === "down" ? "down" : tone === "syncing" ? "sync" : tone === "hold" ? "hold" : undefined
+  const rates = `${fmtCompact(forward.perSec)} ⇄ ${fmtCompact(back.perSec)} f/s`
+  const text = [flag, rates, lag > 0 ? `${fmtNumber(lag)} ms` : undefined, pending > 0 ? `${fmtNumber(pending)} pending` : undefined]
+    .filter(Boolean).join(" · ")
+  return { tone, flag, rates, lag, pending, chars: text.length }
+}
+
+/**
+ * The one label of a pair (see `pairParts`), the lag and the frames without
+ * ACK in the warning colour. The details of each direction show on hover and
+ * focus, and screen readers read them.
+ */
+function PairLabel({ forward, back, place }: { forward: Direction; back: Direction; place: Rect }) {
+  const { tone, flag, rates, lag, pending } = pairParts(forward, back)
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span
+          className={cn(LABEL_BASE, LABEL[tone], "cursor-default")}
+          data-testid="link-label"
+          style={{ left: place.x, top: place.y }}
+          tabIndex={0}
+        >
+          {flag && <span className="font-semibold">{flag} · </span>}
+          {rates}
+          {lag > 0 && <span className={WARN_TEXT}> · {fmtNumber(lag)} ms</span>}
+          {pending > 0 && <span className={WARN_TEXT}> · {fmtNumber(pending)} pending</span>}
+          <span className="sr-only">. {directionWords(forward)}. {directionWords(back)}.</span>
+        </span>
+      </TooltipTrigger>
+      <TooltipContent className="font-mono text-left">
+        <div>{directionWords(forward)}</div>
+        <div>{directionWords(back)}</div>
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
+/** The traffic style switch of the graph; still, with a note, when the system asks for reduced motion. */
+function MotionSwitch({ style, onChange, reduced }: { style: MotionStyle; onChange: (s: MotionStyle) => void; reduced: boolean }) {
+  return (
+    <div className="flex items-center justify-end gap-2 mb-2 text-xs text-muted-foreground" data-testid="motion-switch">
+      <span>{reduced ? "Traffic: still (the system asks for reduced motion)" : "Traffic"}</span>
+      {!reduced && <ButtonGroup onChange={(v) => onChange(v as MotionStyle)} options={MOTION_STYLES} value={style} />}
+    </div>
+  )
+}
+
 /**
  * The mesh as a graph: the members on a circle, one line for each pair with
  * links, one half for each direction. The read replicas sit beyond their
- * primary, joined by a thin dotted line. Dots move along each line from the
- * sender to the receiver (`MeshFlow`), one lane for each direction, and the
- * labels give the rates in text.
+ * primary, joined by a thin dotted line. The traffic moves along each line
+ * from the sender to the receiver (`MeshFlow`), one lane for each direction;
+ * a higher rate gives more dots and a thicker half. One label for each line
+ * gives the rates in text.
  */
 export function MeshGraph({ view, ownKeys, memberErrors, onConnect }: MeshGraphProps) {
+  const [style, setStyle, reduced] = useMotionStyle()
+  const boxRef = useRef<HTMLDivElement>(null)
   const members = [...view.members].sort((x, y) => (x.address ?? x.id).localeCompare(y.address ?? y.id))
   const withReplicas = view.replicas.some((r) => r.primaryId !== undefined && members.some((m) => m.id === r.primaryId))
+  const height = withReplicas ? 720 : 460
+  const [size, setSize] = useState<Size>({ w: 1000, h: height })
+  useEffect(() => {
+    const box = boxRef.current
+    if (!box) return
+    const observer = new ResizeObserver(([entry]) => setSize({ w: entry.contentRect.width, h: entry.contentRect.height }))
+    observer.observe(box)
+    return () => observer.disconnect()
+  }, [])
+  const compact = size.w < COMPACT_WIDTH
+  const narrow = size.w < NARROW_WIDTH
   const points = layout(members.length, withReplicas)
   const at = new Map<string, Point>(members.map((m, i) => [m.id, points[i]]))
   const replicasOf = new Map<string, MeshMember[]>()
@@ -186,8 +388,10 @@ export function MeshGraph({ view, ownKeys, memberErrors, onConnect }: MeshGraphP
     replicasOf.set(replica.primaryId, [...(replicasOf.get(replica.primaryId) ?? []), replica])
   }
   const placedReplicas = [...replicasOf.entries()].flatMap(([primaryId, list]) =>
-    list.map((replica, i) => ({ replica, primaryId, point: replicaPoint(at.get(primaryId)!, i, list.length) })))
-  const pairs = pairsOf(view.mesh.edges).filter(({ a, b }) => at.has(a) && at.has(b))
+    list.map((replica, i) => ({ replica, primaryId, point: replicaPoint(at.get(primaryId)!, i, list.length, size) })))
+  const pairs = pairsOf(view.mesh.edges)
+    .filter(({ a, b }) => at.has(a) && at.has(b))
+    .map((pair) => (at.get(pair.a)!.x <= at.get(pair.b)!.x ? pair : { a: pair.b, b: pair.a, ab: pair.ba, ba: pair.ab }))
   const isOwn = (m: MeshMember) => m.reportKey !== undefined && ownKeys.has(m.reportKey)
   const reportByKey = new Map(view.reports.map((r) => [r.key, r]))
   const reportOf = (id: string): ConnectionReport | undefined => {
@@ -195,133 +399,160 @@ export function MeshGraph({ view, ownKeys, memberErrors, onConnect }: MeshGraphP
     return member?.reportKey !== undefined ? reportByKey.get(member.reportKey) : undefined
   }
   const nameOf = (id: string) => view.mesh.members.find((m) => m.id === id)?.address ?? id
-  const lane = (from: string, to: string, edge: MeshEdge | undefined, back: MeshEdge | undefined) => {
+  const direction = (from: string, to: string, edge: MeshEdge | undefined, back: MeshEdge | undefined): Direction => {
     const sender = reportOf(from)
-    const perSec = laneRate(sender, edge, reportOf(to), back)
-    const tone = linkTone(edge?.link ?? back?.link)
-    const held = Boolean(sender?.node.flow.holding)
-    return { perSec, held, tone, flow: tone === "up" || tone === "syncing" ? flowOf(perSec, "frames", held) : undefined }
+    return {
+      from: nameOf(from),
+      to: nameOf(to),
+      link: edge?.link,
+      perSec: laneRate(sender, edge, reportOf(to), back),
+      held: Boolean(sender?.node.flow.holding),
+    }
   }
-  const replicaFlows = placedReplicas.map(({ replica, primaryId, point }) => {
+  const laneOf = (key: string, from: Point, to: Point, d: Direction): FlowLane => {
+    const tone = linkTone(d.link)
+    const moving = tone === "up" || tone === "syncing" || (tone === "none" && d.perSec !== undefined)
+    const flow = moving ? flowOf(d.perSec, "frames", d.held) : undefined
+    return { key, from, to, flow, tone: d.held ? "hold" : tone === "syncing" ? "syncing" : "up" }
+  }
+  const pairViews = pairs.map(({ a, b, ab, ba }) => ({ a, b, ab, ba, forward: direction(a, b, ab, ba), back: direction(b, a, ba, ab) }))
+  const replicaViews = placedReplicas.map(({ replica, primaryId, point }) => {
     const perSec = replicaRate(reportOf(primaryId), replica, replica.reportKey ? reportByKey.get(replica.reportKey) : undefined)
-    return { replica, primaryId, point, perSec, flow: flowOf(perSec, "bytes") }
+    return { replica, primaryId, point, perSec }
   })
   const lanes: FlowLane[] = [
-    ...pairs.flatMap(({ a, b, ab, ba }) => ([[a, b, ab, ba], [b, a, ba, ab]] as const).map(([from, to, edge, back]): FlowLane => {
-      const { flow, held, tone } = lane(from, to, edge, back)
-      const flowTone = held ? "hold" : tone === "syncing" ? "syncing" : "up"
-      return { key: `${from}>${to}`, from: at.get(from)!, to: at.get(to)!, flow, tone: flowTone, side: 1 }
-    })),
-    ...replicaFlows.map(({ replica, primaryId, point, flow }): FlowLane =>
-      ({ key: `${primaryId}>${replica.id}`, from: at.get(primaryId)!, to: point, flow, tone: "up", side: 0 })),
+    ...pairViews.flatMap(({ a, b, forward, back }) => [
+      laneOf(`${a}>${b}`, at.get(a)!, at.get(b)!, forward),
+      laneOf(`${b}>${a}`, at.get(b)!, at.get(a)!, back),
+    ]),
+    ...replicaViews.map(({ replica, primaryId, point, perSec }): FlowLane =>
+      ({ key: `${primaryId}>${replica.id}`, from: at.get(primaryId)!, to: point, flow: flowOf(perSec, "bytes"), tone: "up" })),
   ]
+  const pxOf = (p: Point) => ({ x: (p.x / 100) * size.w, y: (p.y / 100) * size.h })
+  const taken: Rect[] = [
+    ...members.map((m, i) => ({ ...pxOf(points[i]), hw: compact ? 72 : 96, hh: m.reportKey === undefined ? 70 : 64 })),
+    ...replicaViews.map(({ point }) => ({ ...pxOf(point), hw: compact ? 64 : 80, hh: 42 })),
+  ]
+  const lines: [Point, Point][] = [
+    ...pairViews.map(({ a, b }): [Point, Point] => [at.get(a)!, at.get(b)!]),
+    ...replicaViews.map(({ primaryId, point }): [Point, Point] => [at.get(primaryId)!, point]),
+  ]
+  const pairPlaces = pairViews.map(({ forward, back }, i) => {
+    const place = placeLabel(lines[i][0], lines[i][1], pairParts(forward, back).chars, size, taken, lines)
+    taken.push(place)
+    return place
+  })
+  const replicaPlaces = replicaViews.map(({ perSec }, i) => {
+    if (perSec === undefined) return undefined
+    const line = lines[pairViews.length + i]
+    const place = placeLabel(line[0], line[1], fmtRate(perSec, "B/s").length, size, taken, lines)
+    taken.push(place)
+    return place
+  })
   return (
-    <div className={cn("relative w-full", withReplicas ? "h-[600px]" : "h-[420px]")} data-testid="mesh-graph">
-      <svg aria-hidden className="absolute inset-0 w-full h-full" preserveAspectRatio="none" viewBox="0 0 100 100">
-        {placedReplicas.map(({ replica, primaryId, point }) => {
-          const from = at.get(primaryId)!
-          return (
-            <line
-              className="stroke-muted-foreground"
-              data-tone="replica"
-              key={`replica-${replica.id}`}
-              strokeDasharray="1 3"
-              strokeWidth={1.5}
-              vectorEffect="non-scaling-stroke"
-              x1={from.x} x2={point.x} y1={from.y} y2={point.y}
-            />
-          )
-        })}
-        {pairs.map(({ a, b, ab, ba }) => {
-          const pa = at.get(a)!
-          const pb = at.get(b)!
-          const mid = { x: (pa.x + pb.x) / 2, y: (pa.y + pb.y) / 2 }
-          const half = (from: typeof pa, edge: MeshEdge | undefined, key: string) => {
-            const tone = linkTone(edge?.link)
+    <div>
+      <MotionSwitch onChange={setStyle} reduced={reduced} style={style} />
+      {narrow && (
+        <p className="mb-2 text-xs text-muted-foreground" data-testid="narrow-note">
+          The screen is narrow: the rates of each link are in the links table (Frames/s).
+        </p>
+      )}
+      <div className="relative w-full" data-testid="mesh-graph" ref={boxRef} style={{ height }}>
+        <svg aria-hidden className="absolute inset-0 w-full h-full" preserveAspectRatio="none" viewBox="0 0 100 100">
+          {replicaViews.map(({ replica, primaryId, point, perSec }) => {
+            const from = at.get(primaryId)!
             return (
               <line
-                className={STROKE[tone]}
-                data-tone={tone}
-                key={key}
-                strokeDasharray={tone === "down" || tone === "none" ? "4 3" : undefined}
-                strokeWidth={2}
+                className="stroke-muted-foreground"
+                data-tone="replica"
+                key={`replica-${replica.id}`}
+                strokeDasharray="1 3"
+                strokeWidth={weightOf(perSec, "bytes") - 0.5}
                 vectorEffect="non-scaling-stroke"
-                x1={from.x} x2={mid.x} y1={from.y} y2={mid.y}
+                x1={from.x} x2={point.x} y1={from.y} y2={point.y}
               />
             )
-          }
+          })}
+          {pairViews.map(({ a, b, ab, ba, forward, back }) => {
+            const pa = at.get(a)!
+            const pb = at.get(b)!
+            const mid = { x: (pa.x + pb.x) / 2, y: (pa.y + pb.y) / 2 }
+            const half = (from: Point, edge: MeshEdge | undefined, d: Direction, key: string) => {
+              const tone = linkTone(edge?.link)
+              return (
+                <line
+                  className={STROKE[tone]}
+                  data-tone={tone}
+                  key={key}
+                  strokeDasharray={tone === "down" || tone === "none" ? "4 3" : undefined}
+                  strokeWidth={tone === "up" || tone === "syncing" ? weightOf(d.perSec) : 2}
+                  vectorEffect="non-scaling-stroke"
+                  x1={from.x} x2={mid.x} y1={from.y} y2={mid.y}
+                />
+              )
+            }
+            return (
+              <g key={`${a}-${b}`}>
+                {half(pa, ab, forward, "ab")}
+                {half(pb, ba, back, "ba")}
+              </g>
+            )
+          })}
+        </svg>
+        <MeshFlow lanes={lanes} style={reduced ? "off" : style} />
+        {!narrow && pairViews.map(({ a, b, forward, back }, i) => (
+          <PairLabel back={back} forward={forward} key={`${a}-${b}`} place={pairPlaces[i]} />
+        ))}
+        {replicaViews.map(({ replica, primaryId, perSec }, i) => {
+          const place = replicaPlaces[i]
+          if (narrow || perSec === undefined || !place) return null
+          const text = fmtRate(perSec, "B/s")
           return (
-            <g key={`${a}-${b}`}>
-              {half(pa, ab, "ab")}
-              {half(pb, ba, "ba")}
-            </g>
+            <span
+              className={cn(LABEL_BASE, LABEL.up)}
+              data-testid="replica-rate"
+              key={`rate-${replica.id}`}
+              style={{ left: place.x, top: place.y }}
+              title={`${nameOf(primaryId)} sends ${rateWords(perSec, "bytes")} to its read replica ${replica.address ?? replica.id}`}
+            >
+              {text}
+              <span className="sr-only">: {nameOf(primaryId)} sends {rateWords(perSec, "bytes")} to its read replica</span>
+            </span>
           )
         })}
-      </svg>
-      <MeshFlow lanes={lanes} />
-      {replicaFlows.map(({ replica, primaryId, point, perSec }) => {
-        if (perSec === undefined) return null
-        const from = at.get(primaryId)!
-        return (
-          <span
-            className="absolute -translate-x-1/2 -translate-y-1/2 px-2 rounded-full border border-input bg-white dark:bg-tw-dark-primary
-              text-[11px] font-mono whitespace-nowrap text-muted-foreground"
-            data-testid="replica-rate"
-            key={`rate-${replica.id}`}
-            style={{ left: `${(from.x + point.x) / 2}%`, top: `${(from.y + point.y) / 2}%` }}
-            title={`${nameOf(primaryId)} sends ${rateWords(perSec, "bytes")} to its read replica ${replica.address ?? replica.id}`}
+        {members.map((member, i) => (
+          <div
+            className="absolute -translate-x-1/2 -translate-y-1/2"
+            key={member.id}
+            style={{ left: `${points[i].x}%`, top: `${points[i].y}%` }}
           >
-            {fmtRate(perSec, "B/s")}
-          </span>
-        )
-      })}
-      {pairs.flatMap(({ a, b, ab, ba }) => [[a, b, ab], [b, a, ba]] as const).map(([from, to, edge]) => {
-        if (!edge) return null
-        const pf = at.get(from)!
-        const pt = at.get(to)!
-        const tone = linkTone(edge.link)
-        const { perSec, held } = lane(from, to, edge, undefined)
-        const words = `${nameOf(from)} sends ${rateWords(perSec, "frames")} to ${nameOf(to)}`
-        return (
-          <span
-            className={cn(
-              "absolute -translate-x-1/2 -translate-y-1/2 px-2 rounded-full border text-[11px] font-mono whitespace-nowrap",
-              held && edge.link.up ? HOLD_LABEL : LABEL[tone],
-            )}
-            data-testid="link-label"
-            key={`${from}-${to}`}
-            style={{ left: `${pf.x + (pt.x - pf.x) * 0.3}%`, top: `${pf.y + (pt.y - pf.y) * 0.3}%` }}
-            title={`${words}${held ? "; flow control holds its client writes" : ""}`}
+            <MemberCard
+              compact={compact}
+              error={member.address ? memberErrors[member.address] : undefined}
+              member={member}
+              narrow={narrow}
+              onConnect={onConnect}
+              own={isOwn(member)}
+              traffic={reportOf(member.id)?.traffic}
+            />
+          </div>
+        ))}
+        {replicaViews.map(({ replica, point }) => (
+          <div
+            className="absolute -translate-x-1/2 -translate-y-1/2"
+            key={replica.id}
+            style={{ left: `${point.x}%`, top: `${point.y}%` }}
           >
-            {linkLabel(edge.link, perSec, held)}
-            <span className="sr-only">: {words}</span>
-          </span>
-        )
-      })}
-      {members.map((member, i) => (
-        <div
-          className="absolute -translate-x-1/2 -translate-y-1/2"
-          key={member.id}
-          style={{ left: `${points[i].x}%`, top: `${points[i].y}%` }}
-        >
-          <MemberCard
-            error={member.address ? memberErrors[member.address] : undefined}
-            member={member}
-            onConnect={onConnect}
-            own={isOwn(member)}
-            traffic={reportOf(member.id)?.traffic}
-          />
-        </div>
-      ))}
-      {placedReplicas.map(({ replica, point }) => (
-        <div
-          className="absolute -translate-x-1/2 -translate-y-1/2"
-          key={replica.id}
-          style={{ left: `${point.x}%`, top: `${point.y}%` }}
-        >
-          <MemberCard member={replica} own={isOwn(replica)} traffic={reportOf(replica.id)?.traffic} />
-        </div>
-      ))}
+            <MemberCard
+              compact={compact}
+              member={replica}
+              narrow={narrow}
+              own={isOwn(replica)}
+              traffic={reportOf(replica.id)?.traffic}
+            />
+          </div>
+        ))}
+      </div>
     </div>
   )
 }
@@ -360,8 +591,9 @@ export function MeshLegend() {
         read replica
       </span>
       <span>
-        Each half of a line is the link that the node next to it reports. Dots move from the sender to the receiver: more
-        and faster dots, more frames per second. Label: frames per second sent · apply lag · frames without ACK.
+        Each half of a line is the link that the node next to it reports. The traffic moves from the sender to the
+        receiver: more dots and a thicker line, more frames per second. Label: frames per second each way (the left
+        node first), then the apply lag and the frames without ACK when they are not 0. Hover or focus a label for details.
       </span>
     </div>
   )

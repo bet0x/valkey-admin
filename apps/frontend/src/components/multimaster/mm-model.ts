@@ -19,27 +19,51 @@ export const fmtRate = (n: number | undefined, unit: "f/s" | "B/s" | "ops/s") =>
 export const rateWords = (n: number | undefined, unit: "frames" | "bytes" | "operations") =>
   n === undefined ? `no ${unit} per second yet` : `${numberFormat.format(Math.round(n))} ${unit} per second`
 
-/** The particles on one lane of the graph: how many at once, and how fast they move, in lane lengths per second. */
+/** A rate as a short number: `2.0K`, `16.4K`, `950`, `0.5`. */
+export const fmtCompact = (n: number | undefined) => {
+  if (n === undefined) return "—"
+  if (n < 10) return String(Math.round(n * 10) / 10)
+  if (n < 1000) return String(Math.round(n))
+  return new Intl.NumberFormat("en", { notation: "compact", minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(n)
+}
+
+/**
+ * How the graph shows one lane: `particles` dots (or dashes) along it, and the
+ * stroke `weight` of its line in px. `speed` (px per second) is the same for
+ * each lane, slower while the sender holds its writes: the rate shows as the
+ * density and the weight, not as the speed.
+ */
 export interface Flow {
   particles: number
+  weight: number
   speed: number
 }
 
 /** At most this many particles on one lane. */
-export const MAX_PARTICLES = 8
+export const MAX_PARTICLES = 6
+/** The speed of the particles, px per second. */
+export const FLOW_SPEED = 40
+/** The speed while flow control holds the writes of the sender. */
+export const HELD_SPEED = 14
+/** The stroke of a line with no rate, px. */
+export const BASE_WEIGHT = 2
+
+/** The tenfolds of a rate (bytes count as frames of 64 bytes), 0 below 1. */
+const levelOf = (perSec: number, unit: "frames" | "bytes") => Math.max(0, Math.log10(unit === "bytes" ? perSec / 64 : perSec))
+
+/** The stroke of a line for its rate: 2 px, up to 3.5 px at 10,000 frames per second. */
+export const weightOf = (perSec: number | undefined, unit: "frames" | "bytes" = "frames") =>
+  perSec === undefined || !(perSec > 0) ? BASE_WEIGHT : BASE_WEIGHT + Math.min(1.5, levelOf(perSec, unit) * 0.375)
 
 /**
- * The particles of a lane for a rate: none when idle or not known, two more
- * for each tenfold of the rate (up to `MAX_PARTICLES`), and faster with the
- * rate. Bytes count as frames of 64 bytes. A held lane (flow control) moves
- * at a third of the speed.
+ * The flow of a lane for a rate: none when idle or not known; else 1
+ * particle, and 1.5 more for each tenfold of the rate, up to
+ * `MAX_PARTICLES`. Bytes count as frames of 64 bytes.
  */
 export const flowOf = (perSec: number | undefined, unit: "frames" | "bytes", held = false): Flow | undefined => {
   if (perSec === undefined || !(perSec > 0)) return undefined
-  const level = Math.max(0, Math.log10(unit === "bytes" ? perSec / 64 : perSec))
-  const particles = Math.min(MAX_PARTICLES, 1 + Math.floor(level * 2))
-  const speed = Math.min(1.2, 0.25 + 0.2 * level) * (held ? 1 / 3 : 1)
-  return { particles, speed }
+  const particles = Math.min(MAX_PARTICLES, 1 + Math.floor(levelOf(perSec, unit) * 1.5))
+  return { particles, weight: weightOf(perSec, unit), speed: held ? HELD_SPEED : FLOW_SPEED }
 }
 
 /**
@@ -115,6 +139,8 @@ export interface LinkRow {
   pendingCap?: number
   /** The node is a plain read replica: its pending frames mean nothing. */
   plainReplica: boolean
+  /** Frames per second that the node sends on the link, from its last two reads. */
+  perSec?: number
 }
 
 const TONE_RANK = { down: 0, syncing: 1, none: 2, up: 3 } as const
@@ -130,6 +156,7 @@ export const linkRows = (reports: ConnectionReport[], names: Map<string, string>
         link,
         ...(cap > 0 && { pendingCap: cap }),
         plainReplica: r.node.kind === "replica",
+        perSec: r.traffic?.rates?.links[link.address]?.txPerSec,
       }))
     })
     .sort((x, y) => TONE_RANK[linkTone(x.link)] - TONE_RANK[linkTone(y.link)]

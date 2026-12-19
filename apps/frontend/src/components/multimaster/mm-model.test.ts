@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest"
-import { flowOf, fmtRate, laneRate, MAX_PARTICLES, rateWords, replicaRate } from "./mm-model"
+import {
+  BASE_WEIGHT, FLOW_SPEED, HELD_SPEED, MAX_PARTICLES, flowOf, fmtCompact, fmtRate, laneRate, rateWords, replicaRate, weightOf
+} from "./mm-model"
 import type { MeshEdge, MeshMember, MultimasterLink } from "@common/src/multimaster.ts"
 import type { ConnectionReport } from "@/state/valkey-features/multimaster/multimasterSelectors"
 
@@ -14,17 +16,20 @@ describe("flowOf", () => {
   it("has no particles when idle or not known", () => {
     expect(flowOf(undefined, "frames")).toBeUndefined()
     expect(flowOf(0, "frames")).toBeUndefined()
+    expect(weightOf(undefined)).toBe(BASE_WEIGHT)
   })
 
-  it("adds two particles for each tenfold of the rate, up to MAX_PARTICLES, and moves faster", () => {
-    const levels = [1, 10, 100, 1_000, 10_000, 1_000_000].map((n) => flowOf(n, "frames")!)
-    expect(levels.map((f) => f.particles)).toEqual([1, 3, 5, 7, MAX_PARTICLES, MAX_PARTICLES])
-    for (let i = 1; i < 5; i++) expect(levels[i].speed).toBeGreaterThan(levels[i - 1].speed)
+  it("shows the rate as the number of particles (log scale, capped) and the weight, at one speed", () => {
+    const flows = [1, 10, 100, 1_000, 10_000, 1_000_000].map((n) => flowOf(n, "frames")!)
+    expect(flows.map((f) => f.particles)).toEqual([1, 2, 4, 5, MAX_PARTICLES, MAX_PARTICLES])
+    expect(new Set(flows.map((f) => f.speed))).toEqual(new Set([FLOW_SPEED]))
+    for (let i = 1; i < 5; i++) expect(flows[i].weight).toBeGreaterThan(flows[i - 1].weight)
+    expect(flows[5].weight).toBe(BASE_WEIGHT + 1.5)
     expect(flowOf(64_000, "bytes")).toEqual(flowOf(1_000, "frames"))
   })
 
-  it("slows a held lane to a third", () => {
-    expect(flowOf(1_000, "frames", true)!.speed).toBeCloseTo(flowOf(1_000, "frames")!.speed / 3)
+  it("slows a held lane", () => {
+    expect(flowOf(1_000, "frames", true)!.speed).toBe(HELD_SPEED)
   })
 })
 
@@ -33,6 +38,8 @@ describe("rates", () => {
     expect(fmtRate(5_123, "f/s")).toBe("5.1K f/s")
     expect(fmtRate(0.25, "f/s")).toBe("0.3 f/s")
     expect(fmtRate(undefined, "B/s")).toBe("—")
+    expect([fmtCompact(2_030), fmtCompact(16_420), fmtCompact(950.4), fmtCompact(0.25), fmtCompact(1_500_000)])
+      .toEqual(["2.0K", "16.4K", "950", "0.3", "1.5M"])
     expect(rateWords(5_123.4, "frames")).toBe("5,123 frames per second")
     expect(rateWords(undefined, "bytes")).toBe("no bytes per second yet")
   })

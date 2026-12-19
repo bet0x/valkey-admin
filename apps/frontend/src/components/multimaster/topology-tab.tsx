@@ -11,6 +11,7 @@ import {
 } from "./mm-model"
 import type { MeshView } from "@/state/valkey-features/multimaster/multimasterSelectors"
 
+const FRAMES_TOOLTIP = "Frames per second that the From node sends: the growth of replay_tx_frames between two reads."
 const PENDING_TOOLTIP = "replay_pending_frames: frames sent that wait for an ACK, of rreplay-pending-max-entries. "
   + "At the cap the node drops frames and repairs them with a sync."
 
@@ -62,6 +63,7 @@ export function TopologyTab({ view, ownKeys, memberErrors, onConnect }: Topology
         head={<>
           <Th>From</Th><Th>To</Th><Th>State</Th>
           <Th tooltip="primary stream: the link of the replication stream of the node; forward: another peer link.">Stream</Th>
+          <Th className="text-right" tooltip={FRAMES_TOOLTIP}>Frames/s</Th>
           <Th className="text-right" tooltip="replay_lag_ms: how far the peer is behind in applying frames.">Apply lag</Th>
           <Th className="text-right" tooltip={PENDING_TOOLTIP}>Pending frames</Th>
           <Th className="text-right" tooltip="replay_backlog: replay ids sent and not acknowledged.">Backlog</Th>
@@ -74,8 +76,8 @@ export function TopologyTab({ view, ownKeys, memberErrors, onConnect }: Topology
         label="Multi-master links"
       >
         {rows.length === 0 ? (
-          <Tr><Td className="text-center text-muted-foreground" colSpan={12}>No peer link</Td></Tr>
-        ) : rows.map(({ from, to, link, pendingCap, plainReplica }) => {
+          <Tr><Td className="text-center text-muted-foreground" colSpan={13}>No peer link</Td></Tr>
+        ) : rows.map(({ from, to, link, pendingCap, plainReplica, perSec }) => {
           const tone = linkTone(link)
           return (
             <Tr key={`${from}-${link.index}`} severity={tone === "down" ? "critical" : undefined}>
@@ -85,6 +87,7 @@ export function TopologyTab({ view, ownKeys, memberErrors, onConnect }: Topology
               </Td>
               <Td><SeverityBadge severity={link.up ? "ok" : "critical"}>{link.state}</SeverityBadge></Td>
               <Td>{link.primaryStream ? "primary stream" : "forward"}</Td>
+              <Td className="text-right tabular-nums">{perSec === undefined ? "—" : fmtNumber(Math.round(perSec))}</Td>
               <Td className="text-right tabular-nums">{fmtMs(link.replayLagMs)}</Td>
               <Td className="text-right">
                 {plainReplica ? "—" : <PendingCell cap={pendingCap} value={link.pendingFrames} />}
