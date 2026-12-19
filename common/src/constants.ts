@@ -118,6 +118,16 @@ export const VALKEY = {
     monitorFulfilled: "monitorFulfilled",
     monitorError: "monitorError",
   }),
+  // The multi-master state of the nodes of a connection, read with the connection's own client,
+  // and its history from the collector.
+  MULTIMASTER: makeNamespace("valkeyMultimaster", {
+    multimasterRequested: "multimasterRequested",
+    multimasterFulfilled: "multimasterFulfilled",
+    multimasterError: "multimasterError",
+    multimasterHistoryRequested: "multimasterHistoryRequested",
+    multimasterHistoryFulfilled: "multimasterHistoryFulfilled",
+    multimasterHistoryError: "multimasterHistoryError",
+  }),
   // Replies that are not about one feature, for example an action that the
   // server rejected before it reached a handler.
   ERROR: makeNamespace("error", {
