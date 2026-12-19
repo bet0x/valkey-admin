@@ -15,6 +15,7 @@ import { HealthTab } from "./health-tab"
 import { ConfigTab } from "./config-tab"
 import { ReplicaHealth, ReplicaTopology } from "./replica-view"
 import { useConnectPeer } from "./use-connect-peer"
+import { LinkStateText } from "./link-state"
 import type { RootState } from "@/store"
 import { useAppDispatch } from "@/hooks/hooks"
 import { selectConnectionDetails, selectConnections } from "@/state/valkey-features/connection/connectionSelectors"
@@ -119,7 +120,19 @@ export function Multimaster() {
   } else {
     body = (
       <>
-        {view.errors.length > 0 && (
+        {view.linkState !== "connected" && (
+          <Alert data-testid="link-state-alert" variant="warning">
+            <AlertTitle>{name} does not answer</AlertTitle>
+            <AlertDescription>
+              <span>
+                The mesh shows the last read of {name} and the state of its links as its peers see them.
+                {view.linkState === "reconnecting" ? " Valkey Admin connects to it again by itself: " : " "}
+              </span>
+              <LinkStateText connectionId={connectionId} state={view.linkState} />
+            </AlertDescription>
+          </Alert>
+        )}
+        {view.linkState === "connected" && view.errors.length > 0 && (
           <Alert variant="warning">
             <AlertTitle>Some nodes did not answer</AlertTitle>
             <AlertDescription>{view.errors.map((n) => `${n.address}: ${n.error}`).join("; ")}</AlertDescription>
@@ -141,7 +154,7 @@ export function Multimaster() {
   }
 
   return (
-    <RouteContainer className="overflow-y-auto" title="Multi-Master">
+    <RouteContainer className="overflow-y-auto [contain:inline-size]" title="Multi-Master">
       {header}
       {!view && entry?.payload && <div className="flex justify-end">{refresh}</div>}
       {body}

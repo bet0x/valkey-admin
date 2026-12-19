@@ -4,7 +4,7 @@ import assert from "node:assert"
 import { readFileSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { GlideClient, GlideClusterClient } from "@valkey/valkey-glide"
+import { ClosingError, ConnectionError, GlideClient, TimeoutError, GlideClusterClient } from "@valkey/valkey-glide"
 import { MULTIMASTER_CONFIG_NAMES, VALKEY } from "valkey-common"
 import { aliasesOf, configReplyToMap, multimasterHistoryRequested, multimasterRequested, readNode } from "../actions/multimaster"
 import { createOwnerState, type OwnerState } from "../owner"
@@ -51,7 +51,7 @@ describe("multimasterRequested", () => {
     const [message] = await run(owner, client)
     assert.strictEqual(message.type, VALKEY.MULTIMASTER.multimasterFulfilled)
     assert.deepStrictEqual(calls.map((c) => c.args), [
-      ["INFO", "replication", "multimaster", "stats"],
+      ["INFO", "server", "replication", "multimaster", "stats"],
       ["CONFIG", "GET", ...MULTIMASTER_CONFIG_NAMES, "replica-announce-ip", "replica-announce-port"],
     ])
     const [node] = message.payload.nodes
@@ -84,6 +84,29 @@ describe("multimasterRequested", () => {
     const [{ payload: { nodes: [node] } }] = await run(owner, client)
     assert.strictEqual(node.error, "connection closed")
     assert.strictEqual(node.multimaster, undefined)
+  })
+
+  it("reports a lost connection as connectRejected with a retry, for a standalone connection", async () => {
+    for (const lost of [new ConnectionError("refused"), new TimeoutError("timed out"), new ClosingError("closed")]) {
+      const { client } = fakeClient(GlideClient, () => lost)
+      const messages = await run(owner, client)
+      assert.deepStrictEqual(messages.map((m) => m.type), [VALKEY.MULTIMASTER.multimasterFulfilled, VALKEY.CONNECTION.connectRejected])
+      assert.strictEqual(messages[0].payload.nodes[0].connectionLost, true)
+      assert.deepStrictEqual(messages[1].payload, {
+        connectionId: CONN, errorMessage: `Connection to Valkey instance lost: ${lost.message}`, shouldRetry: true,
+      })
+    }
+    const { client } = fakeClient(GlideClient, () => new Error("NOPERM"))
+    assert.deepStrictEqual((await run(owner, client)).map((m) => m.type), [VALKEY.MULTIMASTER.multimasterFulfilled])
+  })
+
+  it("reads the run id of each node, multi-master or plain", async () => {
+    const info = (name: string) => `# Server\r\nrun_id:0123456789abcdef0123456789abcdef01234567\r\n${fixture(name)}`
+    for (const name of ["healthy-7891", "plain-valkey-9.2.2"]) {
+      const { client } = fakeClient(GlideClient, (args) => (args[0] === "INFO" ? info(name) : []))
+      const [{ payload: { nodes: [node] } }] = await run(owner, client)
+      assert.strictEqual(node.runId, "0123456789abcdef0123456789abcdef01234567", name)
+    }
   })
 
   it("reads each primary of a cluster connection, routed by address from the record", async () => {

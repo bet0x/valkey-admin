@@ -1,16 +1,32 @@
 import { createSelector } from "@reduxjs/toolkit"
-import { CONNECTED, VALKEY } from "@common/src/constants.ts"
+import { CONNECTED, DISCONNECTING, NOT_CONNECTED, VALKEY } from "@common/src/constants.ts"
 import {
   buildMeshes, digestAgreement, meshAlerts, multimasterAlerts, statusSeverity, worstSeverity,
   type DigestAgreement, type Mesh, type MeshMember, type MeshReport, type MultimasterAlert, type MultimasterNodeKind,
   type MultimasterNodeReport, type MultimasterSeverity
 } from "@common/src/multimaster.ts"
-import type { MultimasterConnectionEntry, MultimasterHistoryEntry, MultimasterState, NodeTraffic } from "./multimasterSlice"
-import type { ValkeyConnectionsState } from "@/state/valkey-features/connection/connectionSlice"
+import type { MultimasterConnectionEntry, MultimasterHistoryEntry, MultimasterState, NodeIdentity, NodeTraffic } from "./multimasterSlice"
+import type { ConnectionState, ValkeyConnectionsState } from "@/state/valkey-features/connection/connectionSlice"
 
 type StateWithMultimaster = {
   [VALKEY.MULTIMASTER.name]: MultimasterState
   [VALKEY.CONNECTION.name]: { connections: ValkeyConnectionsState }
+}
+
+/**
+ * The state of the link of Valkey Admin to the node of a connection:
+ * `reconnecting` while the automatic reconnect runs, `down` when the
+ * connection broke and no retry runs (yet), `closed` when the user closed it
+ * or never opened it.
+ */
+export type LinkState = "connected" | "reconnecting" | "down" | "closed"
+
+export const linkStateOf = (connection: ConnectionState | undefined): LinkState => {
+  if (!connection) return "closed"
+  if (connection.status === CONNECTED) return "connected"
+  if (connection.reconnect?.isRetrying) return "reconnecting"
+  if (connection.userDisconnected || connection.status === NOT_CONNECTED || connection.status === DISCONNECTING) return "closed"
+  return "down"
 }
 
 /** One node that a connection reads, as a mesh report, with the connection that reads it. */
@@ -19,6 +35,25 @@ export interface ConnectionReport extends MeshReport {
   nodeId: string
   /** The live traffic of the node over the last reads of the connection. */
   traffic?: NodeTraffic
+  /**
+   * The node does not answer: the connection is down or reconnecting, or the
+   * last read failed. The report is its last good read, with no links and no
+   * rates (the peers tell the state of the links); it names the node, and
+   * gives no alert, status or digest.
+   */
+  stale?: boolean
+  /** The link of Valkey Admin to the node (`connected` when absent). */
+  linkState?: LinkState
+  /** Epoch ms of the last good read of a stale report. */
+  staleSince?: number
+}
+
+/** The connection of a member that no open connection reads, found by the node identity of the connection. */
+export interface MemberConnection {
+  connectionId: string
+  /** `host:port` of the connection, as the user gave it. */
+  address: string
+  linkState: LinkState
 }
 
 /**
@@ -49,6 +84,10 @@ export interface MeshView {
   fetchedAt?: number
   /** The nodes of this connection that failed to answer. */
   errors: MultimasterNodeReport[]
+  /** The link of Valkey Admin to the node of this connection. */
+  linkState: LinkState
+  /** The connections of the members that no report names, by member id (see `memberConnections`). */
+  connectionOf: Record<string, MemberConnection>
 }
 
 const SEVERITY_RANK: Record<MultimasterSeverity, number> = { ok: 0, info: 1, warning: 2, critical: 3 }
@@ -58,6 +97,11 @@ const NO_ENTRIES: Record<string, MultimasterConnectionEntry> = {}
 const multimasterState = (state: StateWithMultimaster) => state[VALKEY.MULTIMASTER.name]
 const connectionEntries = (state: StateWithMultimaster) => multimasterState(state)?.connections ?? NO_ENTRIES
 const connectionsState = (state: StateWithMultimaster) => state[VALKEY.CONNECTION.name].connections
+const NO_IDENTITIES: Record<string, NodeIdentity> = {}
+const identitiesState = (state: StateWithMultimaster) => multimasterState(state)?.identities ?? NO_IDENTITIES
+
+/** The node identity of each standalone connection (see `NodeIdentity`). */
+export const selectIdentities = identitiesState
 
 export const selectMultimasterEntry = (connectionId: string) => (state: StateWithMultimaster): MultimasterConnectionEntry | undefined =>
   connectionEntries(state)[connectionId]
@@ -68,46 +112,84 @@ export const selectMultimasterHistory = (key: string) => (state: StateWithMultim
   multimasterState(state)?.history[key]
 
 /** The multi-master nodes of one connection read, as mesh reports. A plain Valkey gives none. */
-export const reportsOf = (connectionId: string, entry: MultimasterConnectionEntry | undefined): ConnectionReport[] =>
-  (entry?.payload?.nodes ?? []).flatMap((report) => (report.multimaster
-    ? [{
+export const reportsOf = (
+  connectionId: string, entry: MultimasterConnectionEntry | undefined, linkState: LinkState = "connected",
+): ConnectionReport[] =>
+  (entry?.payload?.nodes ?? []).flatMap((report) => {
+    if (!report.multimaster) return []
+    const stale = linkState !== "connected" || report.staleSince !== undefined
+    return [{
       key: `${connectionId}|${report.nodeId}`,
       connectionId,
       nodeId: report.nodeId,
       address: report.address,
       ...(report.aliases && { aliases: report.aliases }),
-      node: report.multimaster,
+      node: stale ? { ...report.multimaster, links: [], autoMeshEntries: [] } : report.multimaster,
       configs: report.configs ?? null,
       ...(entry?.trends?.[report.nodeId] && { trend: entry.trends[report.nodeId] }),
-      ...(entry?.traffic?.[report.nodeId] && { traffic: entry.traffic[report.nodeId] }),
+      ...(entry?.traffic?.[report.nodeId] && { traffic: stale ? { ops: entry.traffic[report.nodeId].ops } : entry.traffic[report.nodeId] }),
+      ...(stale && { stale: true, staleSince: report.staleSince ?? entry?.payload?.fetchedAt }),
+      ...(linkState !== "connected" && { linkState }),
     }]
-    : []))
+  })
 
 /** A connection whose last read found a member of a mesh or a read replica of a member. */
 export const isMultimasterEntry = (entry: MultimasterConnectionEntry | undefined): boolean =>
   (entry?.payload?.nodes ?? []).some((report) => Boolean(report.multimaster))
 
-/** Whether the connection is open and reads a multi-master node. */
+/** Whether the connection reads a multi-master node, and is open or comes back by itself (reconnecting or down, not closed). */
 export const selectIsMultimaster = (connectionId: string | undefined) => (state: StateWithMultimaster): boolean =>
   connectionId !== undefined
-  && connectionsState(state)[connectionId]?.status === CONNECTED
+  && linkStateOf(connectionsState(state)[connectionId]) !== "closed"
   && isMultimasterEntry(connectionEntries(state)[connectionId])
 
 /** The node of a report: its origin id, else its address. */
 const nodeKeyOf = (report: MeshReport) => report.node.originId ?? `addr:${report.address}`
 
 /**
- * The reports of every open connection, the reports of `connectionId` first.
+ * The reports of every connection that is open or comes back by itself, the
+ * reports of `connectionId` first, then the connected ones. A connection that
+ * is down or reconnecting gives stale reports (see `ConnectionReport.stale`).
  * Two connections to one node (two databases, or two host names of the node)
  * give one report: the node is its origin id.
  */
 const openReports = (entries: Record<string, MultimasterConnectionEntry>, connections: ValkeyConnectionsState, connectionId: string) => {
-  const ids = [connectionId, ...Object.keys(entries).filter((id) => id !== connectionId)]
+  const others = Object.keys(entries).filter((id) => id !== connectionId)
+  const connectedFirst = [
+    ...others.filter((id) => linkStateOf(connections[id]) === "connected"),
+    ...others.filter((id) => linkStateOf(connections[id]) !== "connected"),
+  ]
   const seen = new Set<string>()
-  return ids
-    .filter((id) => connections[id]?.status === CONNECTED)
-    .flatMap((id) => reportsOf(id, entries[id]))
+  return [connectionId, ...connectedFirst]
+    .filter((id) => linkStateOf(connections[id]) !== "closed")
+    .flatMap((id) => reportsOf(id, entries[id], linkStateOf(connections[id])))
     .filter((report) => (seen.has(nodeKeyOf(report)) ? false : (seen.add(nodeKeyOf(report)), true)))
+}
+
+/** The address of a connection as the user gave it. */
+const connectionAddress = (connection: ConnectionState) => `${connection.connectionDetails.host}:${connection.connectionDetails.port}`
+
+/**
+ * The connections of the members that no report names: a connection whose
+ * node identity has the origin id of the member, or one of its address forms.
+ * The mesh then names the member as the user does, and Connect opens that
+ * connection again instead of a new one.
+ */
+const memberConnections = (
+  members: MeshMember[], connections: ValkeyConnectionsState, identities: Record<string, NodeIdentity>,
+): Record<string, MemberConnection> => {
+  const found: Record<string, MemberConnection> = {}
+  for (const member of members) {
+    if (member.reportKey !== undefined) continue
+    const forms = new Set([member.address, ...member.addresses].filter((a): a is string => Boolean(a)))
+    const match = Object.entries(connections).find(([id, connection]) => {
+      const identity = identities[id]
+      if (identity?.originId && member.originId && identity.originId === member.originId) return true
+      return forms.has(connectionAddress(connection)) || (identity?.addresses ?? []).some((a) => forms.has(a))
+    })
+    if (match) found[member.id] = { connectionId: match[0], address: connectionAddress(match[1]), linkState: linkStateOf(match[1]) }
+  }
+  return found
 }
 
 /** The kind of the nodes of a connection: `replica` when each node it reads is a read replica. */
@@ -132,9 +214,11 @@ export const meshViewOf = (
   entries: Record<string, MultimasterConnectionEntry>,
   connections: ValkeyConnectionsState,
   connectionId: string,
+  identities: Record<string, NodeIdentity> = {},
 ): MeshView | undefined => {
-  if (connections[connectionId]?.status !== CONNECTED) return undefined
-  const own = reportsOf(connectionId, entries[connectionId])
+  const linkState = linkStateOf(connections[connectionId])
+  if (linkState === "closed") return undefined
+  const own = reportsOf(connectionId, entries[connectionId], linkState)
   if (own.length === 0) return undefined
   const all = openReports(entries, connections, connectionId)
   const ownNodes = new Set(own.map(nodeKeyOf))
@@ -142,14 +226,23 @@ export const meshViewOf = (
   const mesh = mergeMeshes(buildMeshes(all).filter((m) => m.reportKeys.some((key) => ownKeys.has(key))))
   const inMesh = new Set(mesh.reportKeys)
   const reports = all.filter((r) => inMesh.has(r.key))
-  const memberReports = reports.filter((r) => r.node.kind === "member")
+  const fresh = reports.filter((r) => !r.stale)
+  const memberReports = fresh.filter((r) => r.node.kind === "member")
   const self: MultimasterNodeKind = own.every((r) => r.node.kind === "replica") ? "replica" : "member"
   const ownReplica = self === "replica" ? mesh.members.find((m) => m.reportKey !== undefined && ownKeys.has(m.reportKey)) : undefined
+  const unreachable: MultimasterAlert[] = reports.filter((r) => r.stale).map((r) => ({
+    code: "node_unreachable",
+    severity: "warning",
+    node: r.address,
+    message: `${r.address} does not answer: ${r.linkState === "reconnecting" ? "Valkey Admin reconnects to it" : "its connection is down"}. `
+      + "Its box shows its last read; the peers show the state of its links.",
+  }))
   const alerts = [
-    ...reports.flatMap((r) => multimasterAlerts(r.node, r.configs, r.address, r.trend)),
-    ...meshAlerts(reports),
+    ...unreachable,
+    ...fresh.flatMap((r) => multimasterAlerts(r.node, r.configs, r.address, r.trend)),
+    ...meshAlerts(fresh),
   ].sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity])
-  const ranked = memberReports.length > 0 ? memberReports : reports
+  const ranked = memberReports.length > 0 ? memberReports : fresh.length > 0 ? fresh : reports
   const worst = ranked.reduce((w, r) => (SEVERITY_RANK[statusSeverity(r.node.status)] > SEVERITY_RANK[statusSeverity(w.node.status)] ? r : w))
   const reportConnections = new Set(reports.map((r) => r.connectionId))
   const fetched = [...reportConnections].map((id) => entries[id]?.payload?.fetchedAt).filter((t): t is number => t !== undefined)
@@ -166,9 +259,11 @@ export const meshViewOf = (
     alerts,
     severity: worstSeverity([...alerts.map((a) => a.severity), ...memberReports.map((r) => statusSeverity(r.node.status))]),
     status: worst.node.status,
-    digest: digestAgreement(reports),
+    digest: digestAgreement(fresh),
     ...(fetched.length > 0 && { fetchedAt: Math.min(...fetched) }),
     errors: (entries[connectionId]?.payload?.nodes ?? []).filter((n) => n.error),
+    linkState,
+    connectionOf: memberConnections(mesh.members, connections, identities),
   }
 }
 
@@ -178,8 +273,8 @@ const meshViewCache = new Map<string, (state: StateWithMultimaster) => MeshView 
 export const selectMeshView = (connectionId: string) => {
   if (!meshViewCache.has(connectionId)) {
     meshViewCache.set(connectionId, createSelector(
-      [connectionEntries, connectionsState],
-      (entries, connections) => meshViewOf(entries, connections, connectionId),
+      [connectionEntries, connectionsState, identitiesState],
+      (entries, connections, identities) => meshViewOf(entries, connections, connectionId, identities),
     ))
   }
   return meshViewCache.get(connectionId)!
@@ -188,3 +283,51 @@ export const selectMeshView = (connectionId: string) => {
 /** The severity of the mesh of a connection, for the sidebar dot. Undefined when the connection is not multi-master. */
 export const selectMeshSeverity = (connectionId: string | undefined) => (state: StateWithMultimaster): MultimasterSeverity | undefined =>
   (connectionId === undefined ? undefined : selectMeshView(connectionId)(state)?.severity)
+
+/** The address forms of a connection: its identity, else its own `host:port`. */
+const formsOf = (connection: ConnectionState, identity: NodeIdentity | undefined) =>
+  new Set([connectionAddress(connection), ...(identity?.addresses ?? [])])
+
+/**
+ * The other connections to the node of a connection: the same origin id, the
+ * same run id, or a common address form (as the node identities give them).
+ * Two connections to two databases of one node count too.
+ */
+export const sameNodeConnections = (
+  connectionId: string, connections: ValkeyConnectionsState, identities: Record<string, NodeIdentity>,
+): string[] => {
+  const connection = connections[connectionId]
+  if (!connection) return []
+  const identity = identities[connectionId]
+  const forms = formsOf(connection, identity)
+  return Object.entries(connections).filter(([id, other]) => {
+    if (id === connectionId) return false
+    const theirs = identities[id]
+    if (identity?.originId && theirs?.originId === identity.originId) return true
+    if (identity?.runId && theirs?.runId === identity.runId) return true
+    return [...formsOf(other, theirs)].some((form) => forms.has(form))
+  }).map(([id]) => id)
+}
+
+const sameNodeCache = new Map<string, (state: StateWithMultimaster) => string[]>()
+
+/** The memoized `sameNodeConnections` of a connection. */
+export const selectSameNodeConnections = (connectionId: string) => {
+  if (!sameNodeCache.has(connectionId)) {
+    sameNodeCache.set(connectionId, createSelector(
+      [connectionsState, identitiesState],
+      (connections, identities) => sameNodeConnections(connectionId, connections, identities),
+    ))
+  }
+  return sameNodeCache.get(connectionId)!
+}
+
+/**
+ * The connection that reads the node at `address` (a peer address from INFO,
+ * or a `host:port`), by connection address or node identity, if one exists.
+ */
+export const connectionForAddress = (
+  address: string, connections: ValkeyConnectionsState, identities: Record<string, NodeIdentity>,
+): string | undefined =>
+  Object.entries(connections).find(([id, connection]) =>
+    connectionAddress(connection) === address || (identities[id]?.addresses ?? []).includes(address))?.[0]

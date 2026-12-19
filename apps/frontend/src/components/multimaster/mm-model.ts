@@ -118,14 +118,16 @@ export const pairsOf = (edges: MeshEdge[]): Pair[] => {
 
 /**
  * The address to show for a `host:port` that a node reports: the address of
- * the member that has this address form (the host of its connection), else
- * the address itself.
+ * the member that has this address form (the host of its connection), or of
+ * the connection of the user to the member when no report names it
+ * (`connectionOf`), else the address itself.
  */
-export const displayAddresses = (mesh: Mesh): Map<string, string> => {
+export const displayAddresses = (mesh: Mesh, connectionOf: Record<string, { address: string }> = {}): Map<string, string> => {
   const out = new Map<string, string>()
   for (const member of mesh.members) {
-    if (!member.address) continue
-    for (const form of member.addresses) if (!out.has(form)) out.set(form, member.address)
+    const name = connectionOf[member.id]?.address ?? member.address
+    if (!name) continue
+    for (const form of member.addresses) if (!out.has(form)) out.set(form, name)
   }
   return out
 }
@@ -248,6 +250,7 @@ export const ALERT_INFO: Record<MultimasterAlertCode, { title: string; field: st
   mixed_versions: { title: "Mixed versions", field: "master_<n> mm_<feature>_unsupported" },
   gc_by_age_only: { title: "Mesh not closed", field: "mm_mesh_closed=0" },
   primary_link_down: { title: "Replica link to its primary down", field: "master_link_status of the read replica" },
+  node_unreachable: { title: "Node does not answer", field: "the connection of Valkey Admin to the node" },
 }
 
 /** `host:port` (also `[v6]:port`) as a host and a port. */

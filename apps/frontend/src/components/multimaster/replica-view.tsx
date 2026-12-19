@@ -16,7 +16,7 @@ interface ReplicaProps {
 }
 
 /** The primary of the read replica and the state of its replication link. */
-function PrimaryPanel({ view, own, onConnect }: ReplicaProps & { onConnect?: (address: string) => void }) {
+function PrimaryPanel({ view, own, onConnect }: ReplicaProps & { onConnect?: (address: string, connectionId?: string) => void }) {
   const link = own.node.primary
   const primary = view.replica?.primary
   const row = readReplicaRows(view).find((r) => r.member.reportKey === own.key)
@@ -82,7 +82,7 @@ function PrimaryPanel({ view, own, onConnect }: ReplicaProps & { onConnect?: (ad
 interface ReplicaTopologyProps extends ReplicaProps {
   ownKeys: Set<string>
   memberErrors: Record<string, string | undefined>
-  onConnect?: (address: string) => void
+  onConnect?: (address: string, connectionId?: string) => void
 }
 
 /**

@@ -9,6 +9,7 @@ import { splitAddress } from "./mm-model"
 import { useAppDispatch } from "@/hooks/hooks"
 import { connectPending, type ConnectionDetails } from "@/state/valkey-features/connection/connectionSlice"
 import { selectConnections, selectIsAtConnectionLimit } from "@/state/valkey-features/connection/connectionSelectors"
+import { connectionForAddress, selectIdentities } from "@/state/valkey-features/multimaster/multimasterSelectors"
 
 /** The fields that belong to one node, not to the credentials. */
 const NODE_FIELDS = ["clusterId", "role", "alias", "keyEvictionPolicy", "jsonModuleAvailable", "databasesCount"] as const
@@ -22,11 +23,16 @@ type FormState = { details: Partial<ConnectionDetails>; reason: string }
  * fails, or when the password of the current connection is not in memory (a
  * browser does not keep it), the Add Connection form opens with the peer and
  * these settings filled in, so the user enters what is missing.
+ *
+ * A connection to the same node that exists already (the one the mesh gives,
+ * one with the peer address, or one whose node identity has this address) is
+ * opened again with its own settings: no second connection to one node.
  */
 export function useConnectPeer(connectionId: string) {
   const dispatch = useAppDispatch()
   const connections = useSelector(selectConnections)
   const atLimit = useSelector(selectIsAtConnectionLimit)
+  const identities = useSelector(selectIdentities)
   const [pending, setPending] = useState<Pending | undefined>()
   const [form, setForm] = useState<FormState | undefined>()
   const current = connections[connectionId]
@@ -45,7 +51,37 @@ export function useConnectPeer(connectionId: string) {
 
   const prefilled = (details: ConnectionDetails): Partial<ConnectionDetails> => R.omit(["password"], details)
 
-  const connect = (address: string) => {
+  const reopen = (existingId: string, address: string) => {
+    const existing = connections[existingId]
+    const name = existing.connectionDetails.alias || `${existing.connectionDetails.host}:${existing.connectionDetails.port}`
+    if (existing.status === CONNECTED) {
+      toast.info(`${address} is the node of the connection ${name}, which is open.`)
+      return
+    }
+    const { password, authType } = existing.connectionDetails
+    if ((authType ?? "password") === "password" && R.isNil(password)) {
+      setForm({
+        details: prefilled(existing.connectionDetails),
+        reason: `Open the connection ${name} to the peer ${address} again. This browser does not keep its password: enter it.`,
+      })
+      return
+    }
+    dispatch(connectPending({
+      connectionId: existingId,
+      connectionDetails: existing.connectionDetails,
+      preservedHistory: existing.connectionHistory,
+    }))
+    setPending({ peerId: existingId, details: existing.connectionDetails })
+    toast.info(`Opening the connection ${name} to ${address} again.`)
+  }
+
+  const connect = (address: string, connectionIdOfPeer?: string) => {
+    const existingId = [connectionIdOfPeer, connectionForAddress(address, connections, identities)]
+      .find((id): id is string => id !== undefined && connections[id] !== undefined)
+    if (existingId) {
+      reopen(existingId, address)
+      return
+    }
     if (atLimit) {
       toast.error("The connection limit is reached. Close a connection first.")
       return
@@ -58,6 +94,10 @@ export function useConnectPeer(connectionId: string) {
       return
     }
     if (!target) return
+    if (connections[target.peerId]) {
+      reopen(target.peerId, address)
+      return
+    }
     const needsPassword = (current.connectionDetails.authType ?? "password") === "password"
       && current.connectionDetails.password === undefined
     if (needsPassword) {

@@ -18,7 +18,6 @@ describe("wsConnectionSlice", () => {
     reconnect: {
       isRetrying: false,
       currentAttempt: 0,
-      maxRetries: 8,
       nextRetryDelay: null,
       retriesPaused: false,
     },
@@ -103,7 +102,6 @@ describe("wsConnectionSlice", () => {
         reconnect: {
           isRetrying: true,
           currentAttempt: 2,
-          maxRetries: 8,
           nextRetryDelay: 2000,
         },
       } as WsConnectionState
@@ -128,7 +126,6 @@ describe("wsConnectionSlice", () => {
         previousState,
         reconnectAttempt({
           attempt: 1,
-          maxRetries: 8,
           nextRetryDelay: 1000,
         }),
       )
@@ -136,7 +133,6 @@ describe("wsConnectionSlice", () => {
       expect(state.status).toBe(CONNECTING)
       expect(state.reconnect.isRetrying).toBe(true)
       expect(state.reconnect.currentAttempt).toBe(1)
-      expect(state.reconnect.maxRetries).toBe(8)
       expect(state.reconnect.nextRetryDelay).toBe(1000)
     })
 
@@ -147,7 +143,6 @@ describe("wsConnectionSlice", () => {
         reconnect: {
           isRetrying: true,
           currentAttempt: 1,
-          maxRetries: 8,
           nextRetryDelay: 1000,
         },
       } as WsConnectionState
@@ -156,7 +151,6 @@ describe("wsConnectionSlice", () => {
         previousState,
         reconnectAttempt({
           attempt: 2,
-          maxRetries: 8,
           nextRetryDelay: 2000,
         }),
       )
@@ -175,7 +169,6 @@ describe("wsConnectionSlice", () => {
         reconnect: {
           isRetrying: true,
           currentAttempt: 3,
-          maxRetries: 8,
           nextRetryDelay: 3000,
         },
       } as WsConnectionState
@@ -200,7 +193,6 @@ describe("wsConnectionSlice", () => {
         reconnect: {
           isRetrying: true,
           currentAttempt: 8,
-          maxRetries: 8,
           nextRetryDelay: null,
         },
       } as WsConnectionState
@@ -221,7 +213,6 @@ describe("wsConnectionSlice", () => {
         reconnect: {
           isRetrying: true,
           currentAttempt: 5,
-          maxRetries: 8,
           nextRetryDelay: 5000,
           retriesPaused: true,
         },
@@ -239,7 +230,6 @@ describe("wsConnectionSlice", () => {
         reconnect: {
           isRetrying: false,
           currentAttempt: 0,
-          maxRetries: 8,
           nextRetryDelay: null,
         },
       } as WsConnectionState
@@ -275,7 +265,7 @@ describe("wsConnectionSlice", () => {
       // Start retry
       state = wsConnectionReducer(
         state,
-        reconnectAttempt({ attempt: 1, maxRetries: 8, nextRetryDelay: 1000 }),
+        reconnectAttempt({ attempt: 1, nextRetryDelay: 1000 }),
       )
       expect(state.status).toBe(CONNECTING)
       expect(state.reconnect.isRetrying).toBe(true)
@@ -292,21 +282,21 @@ describe("wsConnectionSlice", () => {
       // Attempt 1
       state = wsConnectionReducer(
         state,
-        reconnectAttempt({ attempt: 1, maxRetries: 3, nextRetryDelay: 1000 }),
+        reconnectAttempt({ attempt: 1, nextRetryDelay: 1000 }),
       )
       state = wsConnectionReducer(state, reconnectFailed({ error: "Attempt 1 failed" }))
 
       // Attempt 2
       state = wsConnectionReducer(
         state,
-        reconnectAttempt({ attempt: 2, maxRetries: 3, nextRetryDelay: 2000 }),
+        reconnectAttempt({ attempt: 2, nextRetryDelay: 2000 }),
       )
       state = wsConnectionReducer(state, reconnectFailed({ error: "Attempt 2 failed" }))
 
       // Attempt 3
       state = wsConnectionReducer(
         state,
-        reconnectAttempt({ attempt: 3, maxRetries: 3, nextRetryDelay: 3000 }),
+        reconnectAttempt({ attempt: 3, nextRetryDelay: 3000 }),
       )
       state = wsConnectionReducer(state, reconnectFailed({ error: "Attempt 3 failed" }))
 

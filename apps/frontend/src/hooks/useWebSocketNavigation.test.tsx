@@ -33,7 +33,7 @@ describe("useWebSocketNavigation", () => {
     const store = setupTestStore({
       websocket: mockWebSocketState({
         status: ERROR,
-        reconnect: { isRetrying: true, currentAttempt: 1, maxRetries: 8, nextRetryDelay: 1000 },
+        reconnect: { isRetrying: true, currentAttempt: 1, nextRetryDelay: 1000 },
       }),
     })
 
@@ -54,7 +54,7 @@ describe("useWebSocketNavigation", () => {
     const store = setupTestStore({
       websocket: mockWebSocketState({
         status: ERROR,
-        reconnect: { isRetrying: true, currentAttempt: 1, maxRetries: 8, nextRetryDelay: 1000 },
+        reconnect: { isRetrying: true, currentAttempt: 1, nextRetryDelay: 1000 },
       }),
     })
 
@@ -75,7 +75,7 @@ describe("useWebSocketNavigation", () => {
     const store = setupTestStore({
       websocket: mockWebSocketState({
         status: ERROR,
-        reconnect: { isRetrying: false, currentAttempt: 0, maxRetries: 8, nextRetryDelay: null },
+        reconnect: { isRetrying: false, currentAttempt: 0, nextRetryDelay: null },
       }),
     })
 
@@ -98,7 +98,7 @@ describe("useWebSocketNavigation", () => {
     const store = setupTestStore({
       websocket: mockWebSocketState({
         status: CONNECTED,
-        reconnect: { isRetrying: false, currentAttempt: 0, maxRetries: 8, nextRetryDelay: null },
+        reconnect: { isRetrying: false, currentAttempt: 0, nextRetryDelay: null },
       }),
     })
 
@@ -113,7 +113,7 @@ describe("useWebSocketNavigation", () => {
     // Simulate status change to CONNECTING with retry
     store.dispatch({
       type: "wsconnection/reconnectAttempt",
-      payload: { attempt: 1, maxRetries: 8, nextRetryDelay: 1000 },
+      payload: { attempt: 1, nextRetryDelay: 1000 },
     })
     store.dispatch({ type: "wsconnection/connectPending" })
 
@@ -129,7 +129,7 @@ describe("useWebSocketNavigation", () => {
     const store = setupTestStore({
       websocket: mockWebSocketState({
         status: CONNECTING,
-        reconnect: { isRetrying: false, currentAttempt: 0, maxRetries: 8, nextRetryDelay: null },
+        reconnect: { isRetrying: false, currentAttempt: 0, nextRetryDelay: null },
       }),
     })
 
@@ -151,7 +151,7 @@ describe("useWebSocketNavigation", () => {
     const store = setupTestStore({
       websocket: mockWebSocketState({
         status: CONNECTED,
-        reconnect: { isRetrying: false, currentAttempt: 0, maxRetries: 8, nextRetryDelay: null },
+        reconnect: { isRetrying: false, currentAttempt: 0, nextRetryDelay: null },
       }),
     })
 
@@ -177,7 +177,7 @@ describe("useWebSocketNavigation", () => {
     const store = setupTestStore({
       websocket: mockWebSocketState({
         status: CONNECTED,
-        reconnect: { isRetrying: false, currentAttempt: 0, maxRetries: 8, nextRetryDelay: null },
+        reconnect: { isRetrying: false, currentAttempt: 0, nextRetryDelay: null },
       }),
     })
 
@@ -192,7 +192,7 @@ describe("useWebSocketNavigation", () => {
     // First reconnect attempt
     store.dispatch({
       type: "wsconnection/reconnectAttempt",
-      payload: { attempt: 1, maxRetries: 8, nextRetryDelay: 1000 },
+      payload: { attempt: 1, nextRetryDelay: 1000 },
     })
     store.dispatch({ type: "wsconnection/connectPending" })
     rerender()
@@ -207,7 +207,7 @@ describe("useWebSocketNavigation", () => {
     // Second reconnect attempt - should not navigate again
     store.dispatch({
       type: "wsconnection/reconnectAttempt",
-      payload: { attempt: 2, maxRetries: 8, nextRetryDelay: 2000 },
+      payload: { attempt: 2, nextRetryDelay: 2000 },
     })
     rerender()
 

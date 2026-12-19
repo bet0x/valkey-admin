@@ -125,7 +125,7 @@ describe("connectionSlice", () => {
             errorMessage: "Connection failed",
             connectionDetails: { host: "localhost", port: "6379", username: "", password: "", tls: false, verifyTlsCertificate: false },
             connectionHistory: history,
-            reconnect: { isRetrying: true, currentAttempt: 1, maxRetries: 8 },
+            reconnect: { isRetrying: true, currentAttempt: 1 },
           },
         } as ValkeyConnectionsState,
       }
@@ -155,7 +155,7 @@ describe("connectionSlice", () => {
             status: ERROR,
             errorMessage: "Original error",
             connectionDetails: { host: "localhost", port: "6379", username: "", password: "", tls: false, verifyTlsCertificate: false },
-            reconnect: { isRetrying: true, currentAttempt: 1, maxRetries: 8 },
+            reconnect: { isRetrying: true, currentAttempt: 1 },
           },
         } as ValkeyConnectionsState,
       }
@@ -366,7 +366,7 @@ describe("connectionSlice", () => {
             status: CONNECTING,
             errorMessage: null,
             connectionDetails: { host: "localhost", port: "6379", username: "", password: "", tls: false, verifyTlsCertificate: false },
-            reconnect: { isRetrying: true, currentAttempt: 2, maxRetries: 8 },
+            reconnect: { isRetrying: true, currentAttempt: 2 },
           },
         } as ValkeyConnectionsState,
       }
@@ -391,7 +391,7 @@ describe("connectionSlice", () => {
             status: CONNECTING,
             errorMessage: null,
             connectionDetails: { host: "localhost", port: "6379", username: "", password: "", tls: false, verifyTlsCertificate: false },
-            reconnect: { isRetrying: true, currentAttempt: 1, maxRetries: 8 },
+            reconnect: { isRetrying: true, currentAttempt: 1 },
           },
         } as ValkeyConnectionsState,
       }
@@ -449,7 +449,7 @@ describe("connectionSlice", () => {
             status: CONNECTING,
             errorMessage: null,
             connectionDetails: { host: "localhost", port: "6379", username: "", password: "", tls: false, verifyTlsCertificate: false },
-            reconnect: { isRetrying: true, currentAttempt: 2, maxRetries: 8 },
+            reconnect: { isRetrying: true, currentAttempt: 2 },
           },
         } as ValkeyConnectionsState,
       }
@@ -529,7 +529,7 @@ describe("connectionSlice", () => {
             status: CONNECTING,
             errorMessage: "Original error",
             connectionDetails: { host: "localhost", port: "6379", username: "", password: "", tls: false, verifyTlsCertificate: false },
-            reconnect: { isRetrying: true, currentAttempt: 2, maxRetries: 8 },
+            reconnect: { isRetrying: true, currentAttempt: 2 },
           },
         } as ValkeyConnectionsState,
       }
@@ -584,7 +584,7 @@ describe("connectionSlice", () => {
         startRetry({
           connectionId: "conn-1",
           attempt: 1,
-          maxRetries: 8,
+          
           nextRetryDelay: 1000,
         }),
       )
@@ -592,7 +592,7 @@ describe("connectionSlice", () => {
       expect(state.connections["conn-1"].reconnect).toEqual({
         isRetrying: true,
         currentAttempt: 1,
-        maxRetries: 8,
+        
         nextRetryDelay: 1000,
       })
     })
@@ -606,7 +606,7 @@ describe("connectionSlice", () => {
             status: ERROR,
             errorMessage: "Failed",
             connectionDetails: { host: "localhost", port: "6379", username: "", password: "", tls: false, verifyTlsCertificate: false },
-            reconnect: { isRetrying: true, currentAttempt: 3, maxRetries: 8 },
+            reconnect: { isRetrying: true, currentAttempt: 3 },
           },
         } as ValkeyConnectionsState,
       }
@@ -856,7 +856,7 @@ describe("connectionSlice", () => {
         startRetry({
           connectionId: "conn-1",
           attempt: 1,
-          maxRetries: 8,
+          
           nextRetryDelay: 1000,
         }),
       )

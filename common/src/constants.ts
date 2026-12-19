@@ -205,6 +205,19 @@ export const retryDelay = (retryCount: number): number => {
   return Math.min(delay, RETRY_CONFIG.MAX_DELAY)
 }
 
+// Automatic reconnect of a Valkey connection that worked and broke, and of the
+// WebSocket to the Valkey Admin server: 1 s, 2 s, 5 s, then every 5 s, for as
+// long as it takes, each delay ±20% (jitter, so many connections do not retry
+// in step).
+export const RECONNECT_DELAYS_MS = [1000, 2000, 5000] as const
+export const RECONNECT_JITTER = 0.2
+
+/** The delay before reconnect attempt `attempt` (from 1). `random` is in [0, 1). */
+export const reconnectDelay = (attempt: number, random: () => number = Math.random): number => {
+  const base = RECONNECT_DELAYS_MS[Math.max(0, attempt - 1)] ?? RECONNECT_DELAYS_MS[RECONNECT_DELAYS_MS.length - 1]
+  return Math.round(base * (1 - RECONNECT_JITTER + 2 * RECONNECT_JITTER * random()))
+}
+
 // Per-node fan-out timing (metrics requests to each cluster node).
 export const PER_NODE_TIMEOUT_MS = 5000
 

@@ -1,8 +1,8 @@
 import { merge, timer, EMPTY } from "rxjs"
-import { ignoreElements, tap, delay, switchMap, mergeMap, exhaustMap, groupBy, takeUntil, 
-  catchError, filter, take, finalize } from "rxjs/operators"
+import { ignoreElements, tap, delay, mergeMap, exhaustMap, groupBy, takeUntil, 
+  filter, take, finalize } from "rxjs/operators"
 import * as R from "ramda"
-import { DISCONNECTED, LOCAL_STORAGE, NOT_CONNECTED, RETRY_CONFIG, retryDelay,
+import { DISCONNECTED, LOCAL_STORAGE, NOT_CONNECTED, reconnectDelay,
   METRICS_SERVER_NOT_READY, METRICS_MAX_RETRIES, METRICS_RETRY_INTERVAL_MS, SESSION_STORAGE,
   CLUSTER_DATA_POLL_INTERVAL_MS, MILLISECONDS_IN_AN_HOUR, VALKEY } from "@common/src/constants.ts"
 import { toast } from "sonner"
@@ -118,7 +118,7 @@ export const connectionEpic = (store: Store) =>
               Key Browser and Send Command work as expected.`,
               { duration: 10000 },
             )
-          } else {
+          } else if (!connection?.autoConnect && !connection?.reconnect) {
             toast.success("Connected to server successfully!")
           }
         } catch (e) {
@@ -130,7 +130,11 @@ export const connectionEpic = (store: Store) =>
 
     action$.pipe(
       select(connectRejected),
-      filter(({ payload }) => !payload.requiresAuth),
+      filter(({ payload }) => !payload.requiresAuth && !payload.shouldRetry),
+      filter(({ payload }) => {
+        const connection: ConnectionState | undefined = store.getState().valkeyConnection?.connections?.[payload.connectionId]
+        return !connection?.autoConnect && !connection?.reconnect?.isRetrying
+      }),
       tap(({ payload: { connectionId, errorMessage } }) => {
         console.error("Connection rejected for", connectionId, ":", errorMessage)
         toast.error(`Connection rejected for ${connectionId}: ${errorMessage}`)
@@ -205,81 +209,64 @@ export const connectionEpic = (store: Store) =>
     ),
   )
 
-// Valkey connection retry epic
+/**
+ * Reconnect a Valkey connection that worked and broke (the node stopped, was
+ * killed or paused, or the network dropped): 1 s, 2 s, 5 s, then every 5 s
+ * with jitter (`reconnectDelay`), with no limit, until the connect succeeds,
+ * the server asks for the password, or the user disconnects or deletes the
+ * connection. Each connection has its own schedule: a rejection of one
+ * connection does not cancel the retry of another. While an attempt waits,
+ * more rejections of the connection (other requests that fail at the same
+ * time) do not count as attempts. A connect that the user starts and that
+ * fails is not retried.
+ */
 export const valkeyRetryEpic = (store: Store) =>
   action$.pipe(
     select(connectRejected),
-    switchMap(({ payload }) => {
-      const state = store.getState()
-      const { connectionId, shouldRetry } = payload
-      // TODO: remove extra defensivenesss
-      const connection = state.valkeyConnection?.connections?.[connectionId]
-
-      if (!connection) {
-        console.warn(`No connection found for ${connectionId}, skipping retry`)
-        return EMPTY
-      }
-
-      // Check if this was a previously successful connection (exists in localStorage)
-      const savedConnections = R.pipe(
-        (v: string) => localStorage.getItem(v),
-        (s) => (s === null ? {} : JSON.parse(s)),
-      )(LOCAL_STORAGE.VALKEY_CONNECTIONS)
-
-      const wasPreviouslyConnected = savedConnections[connectionId] !== undefined
-      const isRetrying = connection.reconnect?.isRetrying
-      if (!wasPreviouslyConnected || (!shouldRetry && !isRetrying)) {
-        console.debug(`Manual connection failed for ${connectionId}, not retrying`)
-        return EMPTY
-      }
-
-      if (R.isNil(connection.connectionDetails.password)) {
-        console.debug(`Password unavailable for ${connectionId}, skipping auto-retry`)
-        store.dispatch(stopRetry({ connectionId }))
-        return EMPTY
-      }
-
-      const currentAttempt = (connection.reconnect?.currentAttempt || 0) + 1
-
-      // to see if we should retry
-      if (currentAttempt > RETRY_CONFIG.MAX_RETRIES) {
-        console.warn(`Max retries reached for ${connectionId}`)
-        store.dispatch(stopRetry({ connectionId }))
-        toast.error("Unable to reconnect to Valkey instance")
-        return EMPTY
-      }
-
-      const nextDelay = retryDelay(currentAttempt - 1)
-
-      store.dispatch(startRetry({
-        connectionId,
-        attempt: currentAttempt,
-        maxRetries: RETRY_CONFIG.MAX_RETRIES,
-        nextRetryDelay: nextDelay,
-      }))
-
-      console.debug(`Retrying connection ${connectionId} (attempt ${currentAttempt}/${RETRY_CONFIG.MAX_RETRIES}) in ${nextDelay}ms`)
-
-      return timer(nextDelay).pipe(
-        tap(() => {
-          console.log(`Attempting retry ${currentAttempt} for ${connectionId}`)
-
-          store.dispatch(connectPending({
-            connectionId,
-            connectionDetails: connection.connectionDetails,
-            isRetry: true,
-          }))
-        }),
-        catchError((err) => {
-          console.error(`Error during retry for ${connectionId}:`, err)
+    groupBy(({ payload }) => payload.connectionId as string),
+    mergeMap((rejections$) => rejections$.pipe(
+      tap(({ payload }) => {
+        if (payload.requiresAuth) store.dispatch(stopRetry({ connectionId: payload.connectionId }))
+      }),
+      filter(({ payload }) => !payload.requiresAuth),
+      exhaustMap(({ payload }) => {
+        const { connectionId, shouldRetry } = payload
+        const connection: ConnectionState | undefined = store.getState().valkeyConnection?.connections?.[connectionId]
+        if (!connection) return EMPTY
+        if (connection.userDisconnected) {
+          store.dispatch(stopRetry({ connectionId }))
           return EMPTY
-        }),
-        ignoreElements(),
-      )
-    }),
+        }
+        const wasConnected = (connection.connectionHistory?.length ?? 0) > 0 || getCurrentConnections()[connectionId] !== undefined
+        if (!wasConnected || (!shouldRetry && !connection.reconnect?.isRetrying)) return EMPTY
+        const { password, authType } = connection.connectionDetails
+        if (R.isNil(password) && authType !== "iam" && authType !== "gcp-iam") {
+          store.dispatch(stopRetry({ connectionId }))
+          return EMPTY
+        }
+        const attempt = (connection.reconnect?.currentAttempt ?? 0) + 1
+        const nextDelay = reconnectDelay(attempt)
+        store.dispatch(startRetry({ connectionId, attempt, nextRetryDelay: nextDelay, nextRetryAt: Date.now() + nextDelay }))
+        return timer(nextDelay).pipe(
+          tap(() => {
+            const current: ConnectionState | undefined = store.getState().valkeyConnection?.connections?.[connectionId]
+            if (!current || current.userDisconnected || !current.reconnect?.isRetrying) return
+            store.dispatch(connectPending({ connectionId, connectionDetails: current.connectionDetails, isRetry: true }))
+          }),
+          takeUntil(action$.pipe(
+            selectMany(closeConnection, deleteConnection),
+            filter((action) => (action.payload as { connectionId: string }).connectionId === connectionId),
+          )),
+          ignoreElements(),
+        )
+      }),
+    )),
   )
 
-// reconnect epic
+/**
+ * After the WebSocket comes back, open again each connection that it broke.
+ * Silent: the status badges show the state, and no toast tells each connect.
+ */
 export const autoReconnectEpic = (store: Store) =>
   action$.pipe(
     select(wsConnectFulfilled),
@@ -298,9 +285,6 @@ export const autoReconnectEpic = (store: Store) =>
 
       if (disconnectedConnections.length > 0) {
         console.log(`Auto-reconnecting ${disconnectedConnections.length} connection(s)`)
-        toast.info(`Reconnecting ${disconnectedConnections.length} connection(s)...`)
-
-        // reconnect each disconnected connection
         disconnectedConnections.forEach(([connectionId, connection]) => {
           console.log(`Attempting to reconnect ${connectionId}`)
           store.dispatch(connectPending({

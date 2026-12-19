@@ -30,7 +30,7 @@ export const mockWebSocketState = (overrides?: object) => ({
   reconnect: {
     isRetrying: false,
     currentAttempt: 0,
-    maxRetries: 8,
+    
     nextRetryDelay: null,
   },
   ...overrides,

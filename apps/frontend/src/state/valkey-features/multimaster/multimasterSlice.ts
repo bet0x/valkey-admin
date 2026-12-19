@@ -31,6 +31,7 @@ export const TRAFFIC_WINDOW_MS = 60_000
 const nextTraffic = (
   before: NodeTraffic | undefined, previous: MultimasterPayload | undefined, report: MultimasterPayload["nodes"][number], at: number,
 ): NodeTraffic => {
+  if (report.staleSince !== undefined) return { ops: before?.ops ?? [] }
   const previousNode = previous?.nodes.find((n) => n.nodeId === report.nodeId)?.multimaster ?? undefined
   const rates = previous ? nodeRates(previousNode, report.multimaster!, at - previous.fetchedAt) : undefined
   const ops = (before?.ops ?? []).filter((sample) => at - sample.at < TRAFFIC_WINDOW_MS && sample.at < at)
@@ -50,14 +51,43 @@ export interface MultimasterHistoryEntry {
   loading: boolean
 }
 
+/**
+ * What tells the node of a standalone connection from other nodes: its origin
+ * id (a multi-master node), its run id, and its address forms (the address of
+ * the connection and the aliases that the server found). Kept in local storage,
+ * so the mesh and the Connections page know the node of a connection while it
+ * is down, and after a reload.
+ */
+export interface NodeIdentity {
+  originId?: string
+  runId?: string
+  /** `host:port` of the connection, then the other forms. */
+  addresses: string[]
+}
+
 export interface MultimasterState {
   connections: Record<string, MultimasterConnectionEntry>
   history: Record<string, MultimasterHistoryEntry>
   /** The Multi-Master pages that are open: the poll is fast while one is open. */
   openPages: number
+  /** The node of each standalone connection, by connection id (see `NodeIdentity`). */
+  identities: Record<string, NodeIdentity>
 }
 
-const initialState: MultimasterState = { connections: {}, history: {}, openPages: 0 }
+export const IDENTITIES_KEY = "valkey-admin.multimaster.identities"
+
+/** The identities of the last session, from local storage. */
+export const loadIdentities = (): Record<string, NodeIdentity> => {
+  try {
+    const saved = typeof localStorage !== "undefined" ? localStorage.getItem(IDENTITIES_KEY) : null
+    const parsed = saved ? JSON.parse(saved) : {}
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
+const initialState = (): MultimasterState => ({ connections: {}, history: {}, openPages: 0, identities: loadIdentities() })
 
 export interface MultimasterRequestPayload {
   connectionId: string
@@ -93,6 +123,27 @@ const multimasterSlice = createSlice({
     },
     multimasterFulfilled: (state, action: PayloadAction<MultimasterPayload>) => {
       const entry = entryOf(state, action.payload.connectionId)
+      const previous = entry.payload
+      const nodes = action.payload.nodes.map((report) => {
+        if (report.multimaster !== undefined || !report.error) return report
+        const before = previous?.nodes.find((n) => n.nodeId === report.nodeId)
+        if (!before?.multimaster) return report
+        return {
+          ...before,
+          error: report.error,
+          ...(report.connectionLost && { connectionLost: true }),
+          staleSince: before.staleSince ?? previous!.fetchedAt,
+        }
+      })
+      action = { ...action, payload: { ...action.payload, nodes } }
+      const [single] = nodes
+      if (!action.payload.clusterId && nodes.length === 1 && single.staleSince === undefined && !single.error) {
+        state.identities[action.payload.connectionId] = {
+          ...(single.multimaster?.originId && { originId: single.multimaster.originId }),
+          ...(single.runId && { runId: single.runId }),
+          addresses: [single.address, ...(single.aliases ?? [])],
+        }
+      }
       const before = entry.trends ?? {}
       entry.trends = Object.fromEntries(action.payload.nodes.flatMap((report) => (report.multimaster
         ? [[report.nodeId, nextTrend(before[report.nodeId], report.multimaster, action.payload.fetchedAt)]]
@@ -143,7 +194,10 @@ const multimasterSlice = createSlice({
   extraReducers: (builder) => {
     builder
       .addCase(closeConnectionFulfilled, (state, action) => dropConnection(state, action.payload.connectionId))
-      .addCase(deleteConnection, (state, action) => dropConnection(state, action.payload.connectionId))
+      .addCase(deleteConnection, (state, action) => {
+        dropConnection(state, action.payload.connectionId)
+        delete state.identities[action.payload.connectionId]
+      })
   },
 })
 

@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest"
 import { configureStore } from "@reduxjs/toolkit"
-import { CONNECTED, ERROR, VALKEY } from "@common/src/constants"
+import { CONNECTED, ERROR, NOT_CONNECTED, VALKEY } from "@common/src/constants"
 import reducer, {
   multimasterFulfilled, multimasterHistoryError, multimasterHistoryFulfilled, multimasterPageClosed, multimasterPageOpened,
   multimasterRequested
@@ -190,12 +190,16 @@ describe("mesh view", () => {
     ])
   })
 
-  it("leaves out a connection that is not open", () => {
-    const store = makeStore([7891, 7892], { 7892: ERROR })
-    store.dispatch(multimasterFulfilled(payloadOf("healthy-7891", 7891)))
-    store.dispatch(multimasterFulfilled(payloadOf("healthy-7892", 7892)))
-    expect(selectMeshView(connIdOf(7891))(store.getState())!.reports).toHaveLength(1)
-    expect(selectMeshView(connIdOf(7892))(store.getState())).toBeUndefined()
+  it("leaves out a closed connection, and keeps a broken one as a stale report", () => {
+    const store = makeStore([7891, 7892, 7893], { 7892: ERROR, 7893: NOT_CONNECTED })
+    for (const port of [7891, 7892, 7893]) store.dispatch(multimasterFulfilled(payloadOf(`healthy-${port}`, port)))
+    const view = selectMeshView(connIdOf(7891))(store.getState())!
+    expect(view.reports.map((r) => [r.address, Boolean(r.stale), r.linkState])).toEqual([
+      ["127.0.0.1:7891", false, undefined], ["127.0.0.1:7892", true, "down"],
+    ])
+    expect(view.memberReports).toHaveLength(1)
+    expect(selectMeshView(connIdOf(7892))(store.getState())!.linkState).toBe("down")
+    expect(selectMeshView(connIdOf(7893))(store.getState())).toBeUndefined()
   })
 
   it("is critical for a diverged mesh, from the server verdict", () => {

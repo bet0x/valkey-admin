@@ -10,7 +10,6 @@ interface ReconnectState {
   isRetrying: boolean
   retriesPaused: boolean
   currentAttempt: number
-  maxRetries: number
   nextRetryDelay: number | null
 }
 
@@ -29,7 +28,6 @@ const wsConnectionSlice = createSlice({
       isRetrying: false,
       retriesPaused: false,
       currentAttempt: 0,
-      maxRetries: 8,
       nextRetryDelay: null,
     },
   } as WsConnectionState,
@@ -49,12 +47,10 @@ const wsConnectionSlice = createSlice({
     },
     reconnectAttempt: (state, action: PayloadAction<{
       attempt: number
-      maxRetries: number
       nextRetryDelay: number
     }>) => {
       state.reconnect.isRetrying = true
       state.reconnect.currentAttempt = action.payload.attempt
-      state.reconnect.maxRetries = action.payload.maxRetries
       state.reconnect.nextRetryDelay = action.payload.nextRetryDelay
       state.status = CONNECTING
     },
@@ -74,7 +70,6 @@ const wsConnectionSlice = createSlice({
         isRetrying: false,
         retriesPaused: false,
         currentAttempt: 0,
-        maxRetries: 8,
         nextRetryDelay: null,
       }
     },

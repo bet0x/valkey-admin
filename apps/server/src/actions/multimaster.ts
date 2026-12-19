@@ -1,10 +1,11 @@
 import { lookup } from "node:dns/promises"
-import { GlideClusterClient, type GlideClient, type Routes } from "@valkey/valkey-glide"
+import { ClosingError, ConnectionError, GlideClusterClient, TimeoutError, type GlideClient, type Routes } from "@valkey/valkey-glide"
 import {
   MULTIMASTER_CONFIG_NAMES,
   MULTIMASTER_INFO_SECTIONS,
   VALKEY,
   parseMultimasterInfo,
+  runIdOf,
   toNodeId,
   type MultimasterNodeReport,
   type MultimasterPayload
@@ -106,16 +107,26 @@ export const readNode = async (client: Client, target: Target, resolve: Resolve 
   try {
     info = await send(client, ["INFO", ...MULTIMASTER_INFO_SECTIONS], target.route)
   } catch (error) {
-    return { ...base, error: errorText(error) }
+    const lost = error instanceof ConnectionError || error instanceof TimeoutError || error instanceof ClosingError
+    return { ...base, error: errorText(error), ...(lost && { connectionLost: true }) }
   }
-  const multimaster = parseMultimasterInfo(typeof info === "string" ? info : String(info ?? ""))
-  if (!multimaster) return { ...base, multimaster: null }
+  const text = typeof info === "string" ? info : String(info ?? "")
+  const runId = runIdOf(text)
+  const multimaster = parseMultimasterInfo(text)
+  if (!multimaster) return { ...base, multimaster: null, ...(runId && { runId }) }
   try {
     const all = configReplyToMap(await send(client, ["CONFIG", "GET", ...MULTIMASTER_CONFIG_NAMES, ...ANNOUNCE_CONFIGS], target.route))
     const configs = Object.fromEntries(Object.entries(all).filter(([name]) => MULTIMASTER_CONFIG_NAMES.includes(name)))
-    return { ...base, aliases: await aliasesOf(target, all, resolve), multimaster, configs }
+    return { ...base, ...(runId && { runId }), aliases: await aliasesOf(target, all, resolve), multimaster, configs }
   } catch (error) {
-    return { ...base, aliases: await aliasesOf(target, undefined, resolve), multimaster, configs: null, configError: errorText(error) }
+    return {
+      ...base,
+      ...(runId && { runId }),
+      aliases: await aliasesOf(target, undefined, resolve),
+      multimaster,
+      configs: null,
+      configError: errorText(error),
+    }
   }
 }
 
@@ -140,6 +151,12 @@ export const multimasterRequested = withDeps<Deps, void>(
     const nodes = await Promise.all(targets.map((target) => readNode(connection.client, target)))
     const payload: MultimasterPayload = { connectionId, ...(clusterId && { clusterId }), nodes, fetchedAt: Date.now() }
     safeSend(ws, JSON.stringify({ type: VALKEY.MULTIMASTER.multimasterFulfilled, payload }))
+    if (!clusterId && nodes.length === 1 && nodes[0].connectionLost) {
+      safeSend(ws, JSON.stringify({
+        type: VALKEY.CONNECTION.connectRejected,
+        payload: { connectionId, errorMessage: `Connection to Valkey instance lost: ${nodes[0].error}`, shouldRetry: true },
+      }))
+    }
   },
 )
 

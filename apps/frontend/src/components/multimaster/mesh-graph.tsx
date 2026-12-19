@@ -7,11 +7,12 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip"
 import { MeshFlow, type FlowLane } from "./mesh-flow"
 import { MOTION_STYLES, useMotionStyle, type MotionStyle } from "./use-motion-style"
 import { StatusBadge } from "./mm-ui"
+import { LinkStateText } from "./link-state"
 import {
   flowOf, fmtCompact, fmtNumber, fmtRate, fmtUsAsMs, laneRate, linkTone, pairsOf, rateWords, replicaRate, shortOrigin, weightOf,
   type LinkTone
 } from "./mm-model"
-import type { ConnectionReport, MeshView } from "@/state/valkey-features/multimaster/multimasterSelectors"
+import type { ConnectionReport, LinkState, MeshView } from "@/state/valkey-features/multimaster/multimasterSelectors"
 import type { NodeTraffic } from "@/state/valkey-features/multimaster/multimasterSlice"
 import { cn } from "@/lib/utils"
 
@@ -166,37 +167,52 @@ interface MeshGraphProps {
   ownKeys: Set<string>
   /** The error of a connection to a member that does not report, by address. */
   memberErrors: Record<string, string | undefined>
-  onConnect?: (address: string) => void
+  /** Connect to the member at `address`, or open again its connection `connectionId`. */
+  onConnect?: (address: string, connectionId?: string) => void
+}
+
+/** The link of Valkey Admin to a member that does not answer: its connection, its state, and the time of its last good read. */
+interface CardLink {
+  connectionId: string
+  state: LinkState | "unreachable"
+  since?: number
 }
 
 /**
- * The box of a node, in rows: address, origin id (members), ops per second,
- * sparkline, then the status or the Connect button.
+ * The box of a node, in rows: name, origin id (members), ops per second,
+ * sparkline, then the status, the reconnect state, or the Connect button.
+ * The name is the address of the connection of the user to the node, else
+ * the address that the peers give.
  */
-function MemberCard({ member, own, error, onConnect, traffic, compact, narrow }: {
-  member: MeshMember; own: boolean; error?: string; onConnect?: (address: string) => void; traffic?: NodeTraffic
-  compact: boolean; narrow: boolean
+function MemberCard({ member, name, link, own, error, onConnect, traffic, compact, narrow }: {
+  member: MeshMember; name?: string; link?: CardLink; own: boolean; error?: string
+  onConnect?: (address: string, connectionId?: string) => void; traffic?: NodeTraffic; compact: boolean; narrow: boolean
 }) {
-  const reporting = member.reportKey !== undefined
-  const address = member.address ?? "unknown address"
+  const reporting = member.reportKey !== undefined && link === undefined
+  const address = name ?? member.address ?? "unknown address"
+  const canConnect = Boolean(member.address && onConnect) && (link === undefined || link.state === "closed" || link.state === "down")
+  const connect = () => onConnect?.(member.address!, link?.connectionId)
   if (narrow) {
     return (
       <div
         className={cn(
           "flex flex-col items-center gap-0.5 w-24 px-1 py-1 rounded-md border bg-white dark:bg-tw-dark-primary shadow-xs",
           reporting ? (member.kind === "replica" ? "border-input" : "border-primary") : "border-dashed border-muted-foreground",
+          link && link.state !== "closed" && "border-yellow-500",
           own && "ring-2 ring-primary/50",
         )}
         data-kind={member.kind === "replica" ? "replica" : undefined}
-        data-member={member.address ?? member.id}
+        data-member={name ?? member.address ?? member.id}
       >
         <span className="w-full truncate text-center font-mono text-[11px] font-semibold" title={address}>{address}</span>
-        {member.kind === "replica" ? (
+        {link && !canConnect ? (
+          <LinkStateText className="text-center text-[10px]" connectionId={link.connectionId} state={link.state} />
+        ) : member.kind === "replica" ? (
           <span className="text-[10px] text-muted-foreground">read replica</span>
         ) : reporting && member.status ? (
           <StatusBadge status={member.status} />
-        ) : member.address && onConnect ? (
-          <Button className="h-6 px-2 text-[11px]" onClick={() => onConnect(member.address!)} size="sm" variant="outline">
+        ) : canConnect ? (
+          <Button className="h-6 px-2 text-[11px]" onClick={connect} size="sm" variant="outline">
             <Plug size={10} /> Connect
           </Button>
         ) : (
@@ -212,18 +228,20 @@ function MemberCard({ member, own, error, onConnect, traffic, compact, narrow }:
           "flex flex-col gap-0.5 px-2 py-1 rounded-md border bg-white dark:bg-tw-dark-primary text-center shadow-xs",
           compact ? "w-32" : "w-40",
           reporting ? "border-input" : "border-dashed border-muted-foreground",
+          link && link.state !== "closed" && "border-yellow-500",
           own && "ring-2 ring-primary/60 border-primary",
         )}
         data-kind="replica"
-        data-member={member.address ?? member.id}
+        data-member={name ?? member.address ?? member.id}
       >
         <div className="flex items-center justify-center gap-1 font-mono text-xs font-semibold min-w-0" title={address}>
           <BookCopy className="shrink-0" size={12} />
           <span className="truncate">{address}</span>
         </div>
         <div className="text-[11px] text-muted-foreground leading-4">
-          read replica{own ? " · this connection" : reporting ? "" : " · not connected"}
+          read replica{own ? " · this connection" : reporting || link ? "" : " · not connected"}
         </div>
+        {link && <LinkStateText connectionId={link.connectionId} since={link.since} state={link.state} />}
         <NodeOps traffic={traffic} />
       </div>
     )
@@ -235,13 +253,14 @@ function MemberCard({ member, own, error, onConnect, traffic, compact, narrow }:
         "flex flex-col gap-0.5 px-3 py-2 rounded-md border-2 bg-white dark:bg-tw-dark-primary text-center shadow-xs",
         compact ? "w-36 px-2" : "w-48",
         !reporting && "border-dashed border-muted-foreground",
+        link && link.state !== "closed" && "border-yellow-500",
         reporting && severity === "ok" && "border-primary",
         reporting && severity === "info" && "border-input",
         reporting && severity === "warning" && "border-yellow-500",
         reporting && severity === "critical" && "border-destructive",
         own && "ring-2 ring-primary/40",
       )}
-      data-member={member.address ?? member.id}
+      data-member={name ?? member.address ?? member.id}
     >
       <div
         className={cn("flex items-center justify-center gap-1 font-mono font-semibold min-w-0", compact ? "text-xs" : "text-sm")}
@@ -255,13 +274,22 @@ function MemberCard({ member, own, error, onConnect, traffic, compact, narrow }:
       <div className="mt-1 flex justify-center">
         {reporting && member.status ? (
           <StatusBadge status={member.status} />
+        ) : link ? (
+          <div className="flex flex-col items-center gap-1">
+            <LinkStateText connectionId={link.connectionId} since={link.since} state={link.state} />
+            {canConnect && (
+              <Button className="h-7" onClick={connect} size="sm" variant="outline">
+                <Plug size={12} /> Connect
+              </Button>
+            )}
+          </div>
         ) : error ? (
           <span className="text-xs text-destructive">{error}</span>
         ) : (
           <div className="flex flex-col items-center gap-1">
             <span className="text-xs text-muted-foreground">not connected</span>
-            {member.address && onConnect && (
-              <Button className="h-7" onClick={() => onConnect(member.address!)} size="sm" variant="outline">
+            {canConnect && (
+              <Button className="h-7" onClick={connect} size="sm" variant="outline">
                 <Plug size={12} /> Connect
               </Button>
             )}
@@ -398,7 +426,20 @@ export function MeshGraph({ view, ownKeys, memberErrors, onConnect }: MeshGraphP
     const member = view.mesh.members.find((m) => m.id === id)
     return member?.reportKey !== undefined ? reportByKey.get(member.reportKey) : undefined
   }
-  const nameOf = (id: string) => view.mesh.members.find((m) => m.id === id)?.address ?? id
+  const displayOf = (member: MeshMember | undefined) => {
+    if (!member) return undefined
+    const report = member.reportKey !== undefined ? reportByKey.get(member.reportKey) : undefined
+    return report?.address ?? view.connectionOf[member.id]?.address ?? member.address
+  }
+  const linkOf = (member: MeshMember): CardLink | undefined => {
+    const report = member.reportKey !== undefined ? reportByKey.get(member.reportKey) : undefined
+    if (report?.stale) return { connectionId: report.connectionId, state: report.linkState ?? "unreachable", since: report.staleSince }
+    if (report) return undefined
+    const connection = view.connectionOf[member.id]
+    if (!connection || connection.linkState === "connected") return undefined
+    return { connectionId: connection.connectionId, state: connection.linkState }
+  }
+  const nameOf = (id: string) => displayOf(view.mesh.members.find((m) => m.id === id)) ?? id
   const direction = (from: string, to: string, edge: MeshEdge | undefined, back: MeshEdge | undefined): Direction => {
     const sender = reportOf(from)
     return {
@@ -529,7 +570,9 @@ export function MeshGraph({ view, ownKeys, memberErrors, onConnect }: MeshGraphP
             <MemberCard
               compact={compact}
               error={member.address ? memberErrors[member.address] : undefined}
+              link={linkOf(member)}
               member={member}
+              name={displayOf(member)}
               narrow={narrow}
               onConnect={onConnect}
               own={isOwn(member)}
@@ -545,7 +588,9 @@ export function MeshGraph({ view, ownKeys, memberErrors, onConnect }: MeshGraphP
           >
             <MemberCard
               compact={compact}
+              link={linkOf(replica)}
               member={replica}
+              name={displayOf(replica)}
               narrow={narrow}
               own={isOwn(replica)}
               traffic={reportOf(replica.id)?.traffic}

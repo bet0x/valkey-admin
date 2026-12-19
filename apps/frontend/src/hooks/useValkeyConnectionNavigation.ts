@@ -5,6 +5,11 @@ import { CONNECTING, ERROR } from "@common/src/constants"
 import type { RootState } from "@/store"
 
 // TO DO: replace in the EPIC
+/**
+ * Open the reconnect page of the current connection while it reconnects. The
+ * Multi-Master page stays open: it shows the reconnect state of each node and
+ * keeps the last read of the node, and the peers show its links.
+ */
 export function useValkeyConnectionNavigation() {
   const navigate = useNavigate()
   const location = useLocation()
@@ -25,7 +30,8 @@ export function useValkeyConnectionNavigation() {
     const isRetrying = connection.reconnect?.isRetrying
     const isOnReconnectPage = location.pathname.includes("/valkey-reconnect")
 
-    if (isOnReconnectPage || location.pathname === "/connect" || location.pathname === "/settings") {
+    const keepsPage = location.pathname.endsWith("/multimaster")
+    if (isOnReconnectPage || keepsPage || location.pathname === "/connect" || location.pathname === "/settings") {
       previousStatus.current = currentStatus
       return
     }

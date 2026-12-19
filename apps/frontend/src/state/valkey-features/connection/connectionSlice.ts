@@ -54,8 +54,9 @@ export interface ConnectionDetails {
 interface ReconnectState {
   isRetrying: boolean;
   currentAttempt: number;
-  maxRetries: number;
   nextRetryDelay?: number;
+  /** Epoch ms of the next attempt. */
+  nextRetryAt?: number;
 }
 
 interface ConnectionHistoryEntry {
@@ -247,7 +248,7 @@ const connectionSlice = createSlice({
         // Re-dispatches (retry/resume/auto-reconnect) omit the flag but carry the
         // same in-memory password, so keep the existing marking.
         isPasswordEncrypted: isPasswordEncrypted ?? existingConnection?.isPasswordEncrypted,
-        autoConnect,
+        autoConnect: autoConnect || isRetry,
         ...(isRetry && existingConnection?.reconnect && {
           reconnect: existingConnection.reconnect,
         }),
@@ -320,13 +321,13 @@ const connectionSlice = createSlice({
       }
     },
     startRetry: (state, action) => {
-      const { connectionId, attempt, maxRetries, nextRetryDelay } = action.payload
+      const { connectionId, attempt, nextRetryDelay, nextRetryAt } = action.payload
       if (state.connections[connectionId]) {
         state.connections[connectionId].reconnect = {
           isRetrying: true,
           currentAttempt: attempt,
-          maxRetries,
           nextRetryDelay,
+          nextRetryAt,
         }
       }
     },

@@ -80,7 +80,7 @@ describe("useValkeyConnectionNavigation", () => {
         connections: {
           "conn-1": mockConnectionState({
             status: ERROR,
-            reconnect: { isRetrying: true, currentAttempt: 1, maxRetries: 8 },
+            reconnect: { isRetrying: true, currentAttempt: 1 },
           }),
         },
       },
@@ -105,7 +105,7 @@ describe("useValkeyConnectionNavigation", () => {
         connections: {
           "conn-1": mockConnectionState({
             status: ERROR,
-            reconnect: { isRetrying: true, currentAttempt: 1, maxRetries: 8 },
+            reconnect: { isRetrying: true, currentAttempt: 1 },
           }),
         },
       },
@@ -145,7 +145,7 @@ describe("useValkeyConnectionNavigation", () => {
         connections: {
           "conn-1": mockConnectionState({
             status: CONNECTING,
-            reconnect: { isRetrying: true, currentAttempt: 1, maxRetries: 8 },
+            reconnect: { isRetrying: true, currentAttempt: 1 },
           }),
         },
       },
@@ -172,7 +172,7 @@ describe("useValkeyConnectionNavigation", () => {
           "conn-1": mockConnectionState({
             status: ERROR,
             errorMessage: "Connection failed",
-            reconnect: { isRetrying: true, currentAttempt: 2, maxRetries: 8 },
+            reconnect: { isRetrying: true, currentAttempt: 2 },
           }),
         },
       },
@@ -199,7 +199,7 @@ describe("useValkeyConnectionNavigation", () => {
           "conn-1": mockConnectionState({
             status: ERROR,
             errorMessage: "Max retries exceeded",
-            reconnect: { isRetrying: false, currentAttempt: 8, maxRetries: 8 },
+            reconnect: { isRetrying: false, currentAttempt: 8 },
           }),
         },
       },
@@ -227,7 +227,7 @@ describe("useValkeyConnectionNavigation", () => {
         connections: {
           "conn-1": mockConnectionState({
             status: ERROR,
-            reconnect: { isRetrying: true, currentAttempt: 1, maxRetries: 8 },
+            reconnect: { isRetrying: true, currentAttempt: 1 },
           }),
           "conn-2": mockConnectionState({
             status: CONNECTED,
@@ -298,7 +298,7 @@ describe("useValkeyConnectionNavigation", () => {
         connections: {
           "my-custom-connection-id": mockConnectionState({
             status: CONNECTING,
-            reconnect: { isRetrying: true, currentAttempt: 1, maxRetries: 8 },
+            reconnect: { isRetrying: true, currentAttempt: 1 },
           }),
         },
       },

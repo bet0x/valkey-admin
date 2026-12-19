@@ -574,8 +574,14 @@ export const parseMultimasterInfo = (info: string): MultimasterNode | undefined 
 /** Whether INFO fields come from a member of a mesh or a plain replica of a member (see `multimasterKindOf`). */
 export const isMultimasterInfo = (fields: Record<string, string>): boolean => multimasterKindOf(fields) !== undefined
 
-/** The INFO sections that the multi-master views read (stats: `instantaneous_ops_per_sec` of the node). */
-export const MULTIMASTER_INFO_SECTIONS = ["replication", "multimaster", "stats"] as const
+/**
+ * The INFO sections that the multi-master views read (server: `run_id`, to
+ * tell two connections to one node; stats: `instantaneous_ops_per_sec`).
+ */
+export const MULTIMASTER_INFO_SECTIONS = ["server", "replication", "multimaster", "stats"] as const
+
+/** `run_id` of an INFO server reply. */
+export const runIdOf = (info: string): string | undefined => /^run_id:([0-9a-f]+)\r?$/m.exec(info)?.[1]
 
 /** Frames per second on one peer link, from two reads of its `master_<n>` line. */
 export interface LinkRate {
@@ -745,7 +751,7 @@ export const MULTIMASTER_CONFIG_NAMES: readonly string[] = MULTIMASTER_CONFIGS.m
 export type MultimasterAlertCode =
   | "diverged" | "queue_full" | "clock_skew_refusing" | "link_down" | "no_peers" | "syncing" | "flow_hold" | "clock_skew"
   | "ops_log_high" | "origin_silent" | "origin_stale" | "frames_dropped" | "stream_tag_conflict" | "config_mismatch"
-  | "mixed_versions" | "gc_by_age_only" | "primary_link_down"
+  | "mixed_versions" | "gc_by_age_only" | "primary_link_down" | "node_unreachable"
 
 export interface MultimasterAlert {
   code: MultimasterAlertCode
@@ -987,6 +993,13 @@ export interface MeshReport {
   configs?: Record<string, string> | null
   /** The trend of the node over the reads of this connection, for the counter alerts. */
   trend?: MultimasterTrend
+  /**
+   * The node does not answer and this is its last good read. It names the
+   * node and gives no link: when the peers name another origin id at one of
+   * its addresses (the node restarted with a new origin id), the report goes
+   * to that member.
+   */
+  stale?: boolean
 }
 
 /** Alerts that need more than one node: configs that must be equal and differ between the members (read replicas are left out). */
@@ -1094,7 +1107,7 @@ export const buildMeshes = (reports: MeshReport[]): Mesh[] => {
   const replicaReports = reports.filter((r) => r.node.kind === "replica")
   const reportId = new Map<MeshReport, string>()
 
-  for (const report of memberReports) {
+  for (const report of memberReports.filter((r) => !r.stale)) {
     const id = report.node.originId ?? memberAt(formsOf(report), "member") ?? addressKey(report.address)
     reportId.set(report, id)
     touch(id, {
@@ -1106,7 +1119,7 @@ export const buildMeshes = (reports: MeshReport[]): Mesh[] => {
       severity: report.node.severity,
     }, formsOf(report))
   }
-  for (const report of memberReports) {
+  for (const report of memberReports.filter((r) => !r.stale)) {
     for (const link of report.node.links) {
       if (link.origin) touch(link.origin, { kind: "member", originId: link.origin, address: link.address }, [link.address])
     }
@@ -1114,6 +1127,20 @@ export const buildMeshes = (reports: MeshReport[]): Mesh[] => {
       if (entry.state !== "member" || entry.self) continue
       touch(entry.origin, { kind: "member", originId: entry.origin, address: entry.address }, [entry.address])
     }
+  }
+  for (const report of memberReports.filter((r) => r.stale)) {
+    const origin = report.node.originId
+    const id = (origin && members.has(origin) ? origin : undefined) ?? memberAt(formsOf(report), "member") ?? origin
+      ?? addressKey(report.address)
+    reportId.set(report, id)
+    touch(id, {
+      kind: "member",
+      originId: members.get(id)?.originId ?? origin,
+      address: report.address,
+      reportKey: report.key,
+      status: report.node.status,
+      severity: report.node.severity,
+    }, formsOf(report))
   }
 
   const edges: MeshEdge[] = []
@@ -1222,6 +1249,15 @@ export interface MultimasterNodeReport {
   configError?: string
   /** The INFO read of this node failed. */
   error?: string
+  /** The read failed because the connection to the node is lost (a connection error or a timeout): the node is down or does not answer. */
+  connectionLost?: boolean
+  /** `run_id` of INFO server: one value for each run of the node, multi-master or not. */
+  runId?: string
+  /**
+   * Set by the Valkey Admin web app, not by the server: the last read failed,
+   * and this report is the last good read, kept since this epoch ms.
+   */
+  staleSince?: number
 }
 
 /** The reply to `multimasterRequested`. */

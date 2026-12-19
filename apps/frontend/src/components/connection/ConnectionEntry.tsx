@@ -11,6 +11,7 @@ import {
 import { Button } from "@/components/ui/button.tsx"
 import { ConnectionStatusBadge } from "@/components/ui/connection-status-badge"
 import { MultimasterBadge } from "@/components/multimaster/mm-badge"
+import { SameNodeBadge } from "@/components/connection/same-node-badge"
 import { ConnectionActionButtons } from "@/components/ui/connection-action-buttons.tsx"
 import { Typography } from "@/components/ui/typography.tsx"
 import { HighlightSearchMatch } from "@/components/ui/highlight-search-match"
@@ -70,7 +71,8 @@ export const ConnectionEntry = ({
 
   const lastConnectionTime = connection.connectionHistory?.at(-1) ?? null
 
-  const statusType = isConnected ? "connected" : isError ? "error" : "disconnected"
+  const reconnecting = !isConnected && Boolean(connection.reconnect?.isRetrying)
+  const statusType = isConnected ? "connected" : reconnecting ? "reconnecting" : isError ? "error" : "disconnected"
   const clusterPath = (id: string) => `/${clusterId}/${id}/dashboard`
 
   // for cluster instances
@@ -80,8 +82,9 @@ export const ConnectionEntry = ({
         <div className="flex items-center justify-between gap-4">
           <div>
             <div className="flex items-center gap-3 flex-1 min-w-0">
-              <ConnectionStatusBadge status={statusType} />
+              <ConnectionStatusBadge reconnect={connection.reconnect} status={statusType} />
               <MultimasterBadge connectionId={connectionId} />
+              <SameNodeBadge connectionId={connectionId} />
               <Typography asChild variant="code">
                 <Button
                   asChild
@@ -158,8 +161,9 @@ export const ConnectionEntry = ({
                 ({label})
               </Typography>)}
             <div className="flex items-center gap-3">
-              <ConnectionStatusBadge status={statusType} />
+              <ConnectionStatusBadge reconnect={connection.reconnect} status={statusType} />
               <MultimasterBadge connectionId={connectionId} />
+              <SameNodeBadge connectionId={connectionId} />
               {lastConnectionTime && lastConnectionTime.event === CONNECTED && (
                 <Typography variant="bodyXs">
                   Last connected: {new Date(lastConnectionTime.timestamp).toLocaleString()}

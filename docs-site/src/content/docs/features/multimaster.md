@@ -19,8 +19,18 @@ A node with `mm_status:disabled` that is not a replica of a member gets the same
 - The page reads `INFO replication multimaster stats` and `CONFIG GET` of the multi-master configs through your own connection, with your Valkey user. It needs no [collector](/configuration/collectors/). For a cluster connection it reads each primary.
 - Valkey has no command that lists the peers with their state, and Valkey Admin keeps no passwords on the server. So the mesh is what the open connections report: each node reports its own links, and the page joins the reports of all your open connections that are linked to the current one. A peer with no open connection shows as **not connected**, with a **Connect** button.
 - The peers of a node name each other in `INFO` by the address that they connect to, often an IP. Your connection can use another name for the same node, such as a host name or a service name. Valkey Admin matches the nodes by their origin id first. Then it matches them by every address form: the address of the connection, the IPs that its host resolves to on the Valkey Admin server, and the `replica-announce-ip` and `replica-announce-port` of the node. The graph and the tables show each node by the address of its connection. Two connections to one node, for example by name and by IP, count as one node.
-- **Connect** opens a connection to the peer with the user, password, auth type, TLS settings and database of the current connection, as a new connection that you add by hand. When that connect fails, or when the browser does not keep the password of the current connection (the web app does not keep passwords), the **Add Connection** form opens with the peer and these settings filled in.
+- **Connect** opens the existing connection to the peer again when there is one: a connection with the origin id of the peer, or with one of its addresses. Valkey Admin never adds a second connection to one node. Else it opens a connection to the peer with the user, password, auth type, TLS settings and database of the current connection, as a new connection that you add by hand. When that connect fails, or when the browser does not keep the password of the current connection (the web app does not keep passwords), the **Add Connection** form opens with the peer and these settings filled in.
 - The page reads every second while it is open and its browser tab is visible, for the live traffic of the graph, and every 5 s while the tab is hidden. In the background, Valkey Admin reads each open multi-master connection every 30 s, for the sidebar dot and the badges on the Connections page.
+
+## A node that goes down
+
+When a node does not answer (it stopped, crashed or is paused), the page stays open and keeps the node in the mesh:
+
+- The box of the node keeps the name of its connection, never the address that the peers give, and shows **reconnecting (attempt N, next in X s)** while Valkey Admin connects to it again, or **unreachable**, with the age of its last read. Its border is yellow. The box shows the last read of the node; the lines to it show the state of the links as the peers see them (red and dashed for down).
+- The Health tab has a **Node does not answer** alert for it. The other alerts, the mesh status and the digest groups leave out a node that does not answer.
+- On the page of the node itself, a banner says that the node does not answer, with the reconnect state.
+- When the node answers again, its box shows its status and live traffic again, with no page reload. A node that restarted with a new origin id stays in the same box: the box takes the origin id that its peers give.
+- When you close the connection to a member, its box still shows the name of the connection, with **connection closed** and a **Connect** button that opens that connection again.
 
 ## Sidebar and badges
 

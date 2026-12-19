@@ -10,6 +10,7 @@ import multimasterReducer, {
   multimasterFulfilled, multimasterPageClosed, multimasterPageOpened
 } from "@/state/valkey-features/multimaster/multimasterSlice"
 import { connIdOf, payloadOf } from "@/test/utils/multimaster-fixtures"
+import { connectFulfilled as wsConnectFulfilled } from "@/state/wsconnection/wsConnectionSlice"
 
 const sent = vi.fn()
 vi.mock("./wsEpics", () => ({ getSocket: () => ({ next: sent }) }))
@@ -75,5 +76,23 @@ describe("multimaster epics", () => {
     vi.advanceTimersByTime(MULTIMASTER_POLL_INTERVAL_MS * 3)
     expect(requests(MM)).toBe(6)
     expect(requests(PLAIN)).toBe(0)
+  })
+
+  it("keeps one poll loop after WebSocket reconnects and connection reconnects", () => {
+    for (let i = 0; i < 3; i++) {
+      store.dispatch(wsConnectFulfilled())
+      store.dispatch(standaloneConnectFulfilled({ connectionId: MM, connectionDetails: {} } as never))
+    }
+    const atStart = requests(MM)
+    vi.advanceTimersByTime(MULTIMASTER_BACKGROUND_POLL_INTERVAL_MS)
+    expect(requests(MM) - atStart).toBe(1)
+  })
+
+  it("keeps polling a node whose read failed, so it comes back without a reload", () => {
+    store.dispatch(multimasterFulfilled({
+      connectionId: MM, fetchedAt: 2_000, nodes: [{ nodeId: "127-0-0-1-7891", address: "127.0.0.1:7891", error: "Connection refused" }],
+    }))
+    vi.advanceTimersByTime(MULTIMASTER_BACKGROUND_POLL_INTERVAL_MS)
+    expect(requests(MM)).toBe(1)
   })
 })

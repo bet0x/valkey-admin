@@ -3,11 +3,13 @@ import { render, screen, fireEvent, within } from "@testing-library/react"
 import { Provider } from "react-redux"
 import { MemoryRouter, Route, Routes } from "react-router"
 import { configureStore } from "@reduxjs/toolkit"
-import { CONNECTED, VALKEY } from "@common/src/constants"
+import { CONNECTED, CONNECTING, VALKEY } from "@common/src/constants"
 import { Multimaster } from "./Multimaster"
 import { AppSidebar } from "../ui/app-sidebar"
 import { MultimasterBadge } from "./mm-badge"
-import connectionReducer from "@/state/valkey-features/connection/connectionSlice"
+import connectionReducer, {
+  closeConnection, closeConnectionFulfilled, connectRejected, startRetry
+} from "@/state/valkey-features/connection/connectionSlice"
 import clusterReducer from "@/state/valkey-features/cluster/clusterSlice"
 import collectorAccessReducer from "@/state/valkey-features/collectorAccess/collectorAccessSlice"
 import multimasterReducer, { multimasterFulfilled } from "@/state/valkey-features/multimaster/multimasterSlice"
@@ -293,5 +295,32 @@ describe("Multi-Master page of the demo (5 connections by service name)", () => 
     fireEvent.click(screen.getAllByText("Connect")[0])
     expect(store.getState()[VALKEY.CONNECTION.name].connections["10-79-20-11-6379-db0"].connectionDetails)
       .toMatchObject({ host: "10.79.20.11", port: "6379", password: "" })
+  })
+
+  it("names a node that reconnects by its connection and shows the attempt, on the page of a peer and on its own page", () => {
+    const store = loaded()
+    store.dispatch(connectRejected({ connectionId: demoConnId("mm3"), errorMessage: "Connection to Valkey instance lost", shouldRetry: true }))
+    store.dispatch(startRetry({ connectionId: demoConnId("mm3"), attempt: 2, nextRetryDelay: 2000, nextRetryAt: Date.now() + 2000 }))
+    const page = renderDemo(store, "mm1")
+    const box = screen.getByTestId("mesh-graph").querySelector("[data-member=\"mm3:6379\"]")!
+    expect(box).toHaveTextContent(/reconnecting \(attempt 2, next in 2 s\)/)
+    expect(box).not.toHaveTextContent("Connect")
+    expect(within(screen.getByRole("table", { name: "Multi-master links" })).queryByText(/10\.79\.20\./)).toBeNull()
+    page.unmount()
+    renderDemo(store, "mm3")
+    expect(screen.getByTestId("link-state-alert")).toHaveTextContent(/reconnecting \(attempt 2/)
+  })
+
+  it("opens the closed connection of a member again on Connect, and adds no connection by IP", () => {
+    const store = loaded()
+    store.dispatch(closeConnection({ connectionId: demoConnId("mm3") }))
+    store.dispatch(closeConnectionFulfilled({ connectionId: demoConnId("mm3") }))
+    renderDemo(store, "mm1")
+    const box = screen.getByTestId("mesh-graph").querySelector("[data-member=\"mm3:6379\"]")!
+    expect(box).toHaveTextContent("connection closed")
+    fireEvent.click(within(box as HTMLElement).getByText("Connect"))
+    const connections = store.getState()[VALKEY.CONNECTION.name].connections
+    expect(Object.keys(connections).sort()).toEqual(DEMO_NODES.map(demoConnId).sort())
+    expect(connections[demoConnId("mm3")].status).toBe(CONNECTING)
   })
 })

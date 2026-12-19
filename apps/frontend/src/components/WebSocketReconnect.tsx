@@ -90,7 +90,7 @@ export function WebSocketReconnect() {
             {/* Retry Information */}
             <div className="flex justify-between text-sm">
               <span className="text-gray-600 dark:text-gray-400">
-                Attempt {reconnect.currentAttempt} of {reconnect.maxRetries}
+                Attempt {reconnect.currentAttempt}
               </span>
               {reconnect.nextRetryDelay && (
                 <span className="text-gray-600 dark:text-gray-400">

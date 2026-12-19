@@ -4,8 +4,10 @@ import {
   CONNECTED, MULTIMASTER_BACKGROUND_POLL_INTERVAL_MS, MULTIMASTER_LIVE_POLL_INTERVAL_MS, MULTIMASTER_POLL_INTERVAL_MS, VALKEY
 } from "@common/src/constants.ts"
 import { action$, select, selectMany } from "../middleware/rxjsMiddleware/rxjsMiddleware.ts"
-import { clusterConnectFulfilled, standaloneConnectFulfilled } from "../valkey-features/connection/connectionSlice"
+import { clusterConnectFulfilled, deleteConnection, standaloneConnectFulfilled } from "../valkey-features/connection/connectionSlice"
 import {
+  IDENTITIES_KEY,
+  multimasterFulfilled,
   multimasterHistoryRequested,
   multimasterPageClosed,
   multimasterPageOpened,
@@ -78,7 +80,27 @@ export const multimasterPollingEpic = (store: Store) =>
     ignoreElements(),
   )
 
+/** Keep the node identities of the connections in local storage when they change. */
+export const multimasterIdentitiesEpic = (store: Store) => {
+  let saved = ""
+  return action$.pipe(
+    selectMany(multimasterFulfilled, deleteConnection),
+    tap(() => {
+      const text = JSON.stringify((store.getState()[VALKEY.MULTIMASTER.name] as MultimasterState).identities ?? {})
+      if (text === saved) return
+      saved = text
+      try {
+        localStorage.setItem(IDENTITIES_KEY, text)
+      } catch (error) {
+        console.error("[multimasterIdentitiesEpic] Cannot save the node identities:", error)
+      }
+    }),
+    ignoreElements(),
+  )
+}
+
 export const multimasterEpics = (store: Store) => merge(
+  multimasterIdentitiesEpic(store),
   multimasterRequestEpic(),
   multimasterOnConnectEpic(store),
   multimasterPollingEpic(store),

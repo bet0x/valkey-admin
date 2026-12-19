@@ -11,7 +11,7 @@ import {
   retry,
   take
 } from "rxjs/operators"
-import { CONNECTED, CONNECTING, VALKEY, RETRY_CONFIG, retryDelay } from "@common/src/constants.ts"
+import { CONNECTED, CONNECTING, VALKEY, reconnectDelay } from "@common/src/constants.ts"
 import { action$ } from "../middleware/rxjsMiddleware/rxjsMiddleware"
 import type { PayloadAction, Store } from "@reduxjs/toolkit"
 import { connectionBroken } from "@/state/valkey-features/connection/connectionSlice"
@@ -89,13 +89,11 @@ const connect = (store: Store) =>
           return socket.pipe(ignoreElements())
         }),
         retry({
-          count: RETRY_CONFIG.MAX_RETRIES,
           delay: (error, retryCount) => {
             console.error(`WebSocket error (attempt ${retryCount}):`, error)
-            const delay = retryDelay(retryCount - 1)
+            const delay = reconnectDelay(retryCount)
             store.dispatch(reconnectAttempt({
               attempt: retryCount,
-              maxRetries: RETRY_CONFIG.MAX_RETRIES,
               nextRetryDelay: delay,
             }))
             return action$.pipe(

@@ -44,7 +44,7 @@ interface TopologyTabProps {
   view: MeshView
   ownKeys: Set<string>
   memberErrors: Record<string, string | undefined>
-  onConnect?: (address: string) => void
+  onConnect?: (address: string, connectionId?: string) => void
 }
 
 export function TopologyTab({ view, ownKeys, memberErrors, onConnect }: TopologyTabProps) {
@@ -52,7 +52,8 @@ export function TopologyTab({ view, ownKeys, memberErrors, onConnect }: Topology
   const replicas = readReplicaRows(view)
   const peerClusters = view.memberReports.flatMap((r) => (r.node.cluster?.peerClusters ?? [])
     .map((peer) => ({ node: r.address, merge: r.node.cluster?.merge, peer })))
-  const rows = linkRows(view.memberReports, displayAddresses(view.mesh))
+  const names = displayAddresses(view.mesh, view.connectionOf)
+  const rows = linkRows(view.memberReports, names)
   const large = view.members.length > GRAPH_MAX_MEMBERS
   const [showGraph, setShowGraph] = useState(!large)
 
@@ -190,7 +191,7 @@ export function TopologyTab({ view, ownKeys, memberErrors, onConnect }: Topology
             {replicas.map(({ primary, member, line, offsetLag }) => (
               <Tr key={member.id}>
                 <Td className="font-mono">{primary}</Td>
-                <Td className="font-mono">{member.address ?? "—"}</Td>
+                <Td className="font-mono">{view.connectionOf[member.id]?.address ?? member.address ?? "—"}</Td>
                 <Td>
                   {member.reportKey
                     ? (ownKeys.has(member.reportKey) ? "this connection" : "connected")
