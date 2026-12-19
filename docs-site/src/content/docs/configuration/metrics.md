@@ -38,7 +38,7 @@ Each entry in the `epics` array describes one collection stream. The fields belo
 
 | Field | Description | Default |
 |-------|-------------|---------|
-| `name` | The epic's only identifier. It selects the collector implementation, prefixes the NDJSON files written under `DATA_DIR`, and labels the epic in logs and the orchestrator registry. One of `memory`, `cpu`, `slowlog_len`, `commandlog_slow`, `commandlog_large_request`, `commandlog_large_reply`, `monitor`, `bigkeys`, `hotslots`. | required |
+| `name` | The epic's only identifier. It selects the collector implementation, prefixes the NDJSON files written under `DATA_DIR`, and labels the epic in logs and the orchestrator registry. One of `memory`, `cpu`, `slowlog_len`, `commandlog_slow`, `commandlog_large_request`, `commandlog_large_reply`, `monitor`, `bigkeys`, `hotslots`, `multimaster`. | required |
 | `poll_ms` | How often (ms) the collector runs. An integer from `1000` to `3600000`. | varies per epic |
 | `data_retention_mb` | Max disk space (MB) this epic's NDJSON files may use. Oldest files are evicted when the budget is exceeded. | `10` |
 | `data_retention_days` | Files older than this are deleted during the daily cleanup sweep. Age is measured from the file's creation time, or from its last write where the filesystem does not record creation time, as in Docker. | `30` |
@@ -61,6 +61,10 @@ To keep more, raise **both** `data_retention_days` and `data_retention_mb` on th
 | 30 | `620` | `320` |
 
 Restart the metrics process for the new values to take effect.
+
+### Multi-master epic
+
+The `multimaster` epic reads `INFO multimaster` of each collected node every `poll_ms` (default `5000`) and stores the history that the [Multi-Master page](/features/multimaster/) shows: pending frames, peers connected and configured, links down, flow hold, flow link lag, the largest link apply lag, diverged origins, clock skew, op log entries, key clocks and stale relayed frames. A node with no `# Multimaster` section (a plain Valkey) is skipped: its history answers `unavailable` with the reason, and the collector sends no other command to it. With OpenTelemetry export on, the epic also feeds the [multi-master metrics](/features/otel-export/#multi-master). Remove the epic from `config.yml` to stop the extra `INFO` call on a deployment without multi-master.
 
 ### Key scan fields
 
@@ -93,7 +97,7 @@ One collector process covers a whole cluster or one standalone node. It reads th
 
 - Opens one client with the collector account. For a cluster seed, the client is a cluster client.
 - Reads `CLUSTER SHARDS` once for each shortest `poll_ms`, and collects the primaries that serve slots and are `online`. A failover, scale-out or scale-in needs no restart. A node that is out of the targets for 60 s is removed, and its files stay until retention deletes them. For a standalone seed, it reads `INFO server` and collects the seed only.
-- Sends one `INFO` for each epic to each collected node. With the default settings, each primary gets 2 `INFO` calls for each 5 s, and one node gets 1 `CLUSTER SHARDS`.
+- Sends one `INFO` for each epic to each collected node. With the default settings, each primary gets 3 `INFO` calls for each 5 s (`memory`, `cpu` and `multimaster`), and one node gets 1 `CLUSTER SHARDS`.
 - Writes the data of each node to `DATA_DIR/<nodeId>/`. `<nodeId>` is the node address, `<host>-<port>` with each other character changed to `-`.
 - Serves the data of each node under `/nodes/<nodeId>/`, and the topology at `/topology`.
 - Scans big keys and hot keys from hot slots on the `bigkeys` and `hotslots` schedules, for each database of `settings.databases`. The client of a database other than 0 is a separate client with that database, named `valkey_admin_collector_<name>_db<N>`. The collector never sends `SELECT` on its main client.

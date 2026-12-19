@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest"
 import { EPIC_NAMES } from "valkey-common"
 import {
   BIGKEYS, COMMANDLOG_LARGE_REPLY, COMMANDLOG_LARGE_REQUEST, COMMANDLOG_SLOW, CPU, EPIC_KINDS, HOTSLOTS, KEY_SCAN_EPICS, MEMORY, MONITOR,
-  SLOWLOG_LEN
+  MULTIMASTER, SLOWLOG_LEN
 } from "./constants.js"
 
 describe("EPIC_KINDS", () => {
@@ -12,7 +12,9 @@ describe("EPIC_KINDS", () => {
 
   it("has every named epic constant, and nothing else", () => {
     expect([...EPIC_KINDS].sort()).toEqual(
-      [MEMORY, CPU, SLOWLOG_LEN, COMMANDLOG_SLOW, COMMANDLOG_LARGE_REPLY, COMMANDLOG_LARGE_REQUEST, MONITOR, BIGKEYS, HOTSLOTS].sort(),
+      [
+        MEMORY, CPU, SLOWLOG_LEN, COMMANDLOG_SLOW, COMMANDLOG_LARGE_REPLY, COMMANDLOG_LARGE_REQUEST, MONITOR, BIGKEYS, HOTSLOTS, MULTIMASTER,
+      ].sort(),
     )
   })
 

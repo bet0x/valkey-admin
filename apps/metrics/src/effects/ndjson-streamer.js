@@ -125,4 +125,5 @@ export const {
   monitor,
   bigkeys,
   hotslots,
+  multimaster,
 } = Object.fromEntries(EPIC_KINDS.map((kind) => [kind, streamerFor(kind)]))

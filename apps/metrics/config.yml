@@ -9,7 +9,8 @@ collector:
 # Each epic is one collection stream. Its `name` is the only identifier: it
 # selects the collector implementation and prefixes the .ndjson files it writes.
 # Valid names: memory, cpu, slowlog_len, commandlog_slow,
-# commandlog_large_reply, commandlog_large_request, monitor, bigkeys, hotslots.
+# commandlog_large_reply, commandlog_large_request, monitor, bigkeys, hotslots,
+# multimaster.
 #
 # Each epic controls its own storage retention:
 #   data_retention_mb   – max disk space (MB) for this epic's .ndjson files.
@@ -24,6 +25,14 @@ epics:
     data_retention_days: 5
 
   - name: "cpu"
+    poll_ms: 5000
+    data_retention_mb: 5
+    data_retention_days: 5
+
+  # The multi-master state of each node (INFO multimaster): pending frames,
+  # link lag, flow holds, divergence, clock skew. A node without multi-master
+  # is skipped.
+  - name: "multimaster"
     poll_ms: 5000
     data_retention_mb: 5
     data_retention_days: 5

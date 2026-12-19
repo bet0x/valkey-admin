@@ -33,6 +33,7 @@ import { collectorAccessReleased, collectorAccessRequested } from "./actions/col
 import { cpuUsageRequested } from "./actions/cpuUsage"
 import { memoryUsageRequested } from "./actions/memoryUsage"
 import { monitorRequested } from "./actions/monitorAction"
+import { multimasterHistoryRequested, multimasterRequested } from "./actions/multimaster"
 import { unsubscribeAll } from "./node-watchers"
 import { replyToRejectedAction } from "./action-rejected"
 import { Handler, ReduxAction, safeSend, unknownHandler, type WsActionMessage } from "./actions/utils"
@@ -291,6 +292,8 @@ wss.on("connection", (ws: AliveWebSocket) => {
     [VALKEY.CPU.cpuUsageRequested]: cpuUsageRequested,
     [VALKEY.MEMORY.memoryUsageRequested]: memoryUsageRequested,
     [VALKEY.MONITOR.monitorRequested]: monitorRequested,
+    [VALKEY.MULTIMASTER.multimasterRequested]: multimasterRequested,
+    [VALKEY.MULTIMASTER.multimasterHistoryRequested]: multimasterHistoryRequested,
   }
 
   process.on("message", (message: MetricsServerMessage) => {

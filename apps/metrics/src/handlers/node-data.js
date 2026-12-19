@@ -3,11 +3,13 @@ import { calculateHotKeysFromMonitor } from "../analyzers/calculate-hot-keys.js"
 import cpuFold from "../analyzers/calculate-cpu-usage.js"
 import { enrichHotKeys } from "../analyzers/enrich-hot-keys.js"
 import memoryFold from "../analyzers/memory-metrics.js"
-import { cpuQuerySchema, memoryQuerySchema, parseQuery } from "../api-schema.js"
+import multimasterFold from "../analyzers/multimaster-metrics.js"
+import { cpuQuerySchema, memoryQuerySchema, multimasterQuerySchema, parseQuery } from "../api-schema.js"
 import { toDisplayKey } from "../utils/valkey-bytes.js"
 import * as Streamer from "../effects/ndjson-streamer.js"
 import {
-  BIGKEYS, COMMANDLOG_LARGE_REPLY, COMMANDLOG_LARGE_REQUEST, COMMANDLOG_SLOW, COMMANDLOG_TYPE, DEFAULT_TOP_N, HOTSLOTS, MONITOR
+  BIGKEYS, COMMANDLOG_LARGE_REPLY, COMMANDLOG_LARGE_REQUEST, COMMANDLOG_SLOW, COMMANDLOG_TYPE, DEFAULT_TOP_N, HOTSLOTS, MONITOR,
+  MULTIMASTER
 } from "../utils/constants.js"
 import { getDashboardInfo } from "./info-handler.js"
 
@@ -52,6 +54,19 @@ export const makeNodeData = ({ client, clientOf = async () => client, isCluster,
   }
 
   const info = ({ target }) => getDashboardInfo(client, routeOf(target))
+
+  /**
+   * The multi-master series of one node. A node without multi-master, or a
+   * collector with no `multimaster` epic, answers 503 with the reason.
+   */
+  const multimaster = async ({ target, query }) => {
+    if (!epicOf(MULTIMASTER)) throw new NodeUnavailable("The multimaster epic is not configured")
+    const meta = nodeMeta(target.nodeId, MULTIMASTER)
+    if (meta?.unavailable) throw new NodeUnavailable(meta.error)
+    const { maxPoints, ...rest } = parseQuery(multimasterQuerySchema)(query)
+    const { since, until } = window(rest)
+    return Streamer.multimaster({ ...multimasterFold({ maxPoints, since, until }), since, until, dir: nodeDir(target.nodeId) })
+  }
 
   const slowlogLen = async ({ target }) => ({ rows: await Streamer.slowlog_len({ dir: nodeDir(target.nodeId) }) })
 
@@ -178,6 +193,7 @@ export const makeNodeData = ({ client, clientOf = async () => client, isCluster,
     memory,
     cpu,
     info,
+    multimaster,
     "slowlog_len": slowlogLen,
     "big-keys": bigKeys,
     "commandlog": commandLog,

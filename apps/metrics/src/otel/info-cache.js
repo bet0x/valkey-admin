@@ -7,6 +7,7 @@ export const makeInfoCache = () => {
   let memory
   let keyspace
   let cpu
+  let multimaster
 
   return {
     setMemory: ({ memory: nextMemory, keyspace: nextKeyspace }) => {
@@ -16,8 +17,12 @@ export const makeInfoCache = () => {
     setCpu: (nextCpu) => {
       cpu = nextCpu
     },
+    setMultimaster: (nextMultimaster) => {
+      multimaster = nextMultimaster
+    },
     memory: () => memory,
     keyspace: () => keyspace,
     cpu: () => cpu,
+    multimaster: () => multimaster,
   }
 }

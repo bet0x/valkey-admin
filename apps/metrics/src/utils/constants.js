@@ -10,6 +10,7 @@ export const COMMANDLOG_LARGE_REPLY = "commandlog_large_reply"
 export const COMMANDLOG_LARGE_REQUEST = "commandlog_large_request"
 export const BIGKEYS = "bigkeys"
 export const HOTSLOTS = "hotslots"
+export const MULTIMASTER = "multimaster"
 
 /** The epics that scan keys. They store one row for each node and database. */
 export const KEY_SCAN_EPICS = [BIGKEYS, HOTSLOTS]

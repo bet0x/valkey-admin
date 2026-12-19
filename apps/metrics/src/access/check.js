@@ -31,6 +31,7 @@ const feature = (name, commands, { keyGate = false, noDryrun = "probe" } = {}) =
 const FEATURES = new Map([
   feature("dashboard", [["INFO", "cpu"], ["INFO", "memory"], ["INFO", "keyspace"]]),
   feature("nodeDashboard", [["INFO"], ["MEMORY", "STATS"]]),
+  feature("multimaster", [["INFO", "multimaster"]]),
   feature("commandLogs", [
     ["COMMANDLOG", "GET", "50", "slow"], ["COMMANDLOG", "GET", "50", "large-request"], ["COMMANDLOG", "GET", "50", "large-reply"],
   ]),

@@ -192,3 +192,38 @@ describe("hot keys from MONITOR", () => {
     expect(clientOf).not.toHaveBeenCalled()
   })
 })
+
+describe("multi-master history", () => {
+  const mmData = (epics = [{ name: "multimaster", poll_ms: 5000 }]) => makeNodeData({
+    client,
+    isCluster: true,
+    nodeDir: (nodeId) => path.join(dataDir, nodeId),
+    nodeMeta: (nodeId, epic) => meta[epic],
+    retentionStart: () => 0,
+    cfg: { ...cfg, epics },
+  })
+
+  it("returns the series of the node, with no command to Valkey", async () => {
+    const now = Date.now()
+    writeRows("multimaster", [
+      { ts: now - 2000, metric: "pending_frames", value: 4 },
+      { ts: now - 1000, metric: "pending_frames", value: 0 },
+      { ts: now - 1000, metric: "flow_link_lag_ms", value: 620 },
+    ])
+    meta.multimaster = { lastUpdatedAt: now - 1000, error: null }
+    const reply = await mmData().multimaster({ target: TARGET, query: { since: String(now - 5000) } })
+    expect(reply.pending_frames.series).toEqual([{ timestamp: now - 2000, value: 4 }, { timestamp: now - 1000, value: 0 }])
+    expect(reply.flow_link_lag_ms.series).toEqual([{ timestamp: now - 1000, value: 620 }])
+    expect(reply.links_down.series).toEqual([])
+    expect(client.info).not.toHaveBeenCalled()
+  })
+
+  it("answers unavailable for a node without multi-master", async () => {
+    meta.multimaster = { lastUpdatedAt: null, error: "the node is not a multi-master node", unavailable: true }
+    await expect(mmData().multimaster({ target: TARGET, query: {} })).rejects.toThrow(new NodeUnavailable("the node is not a multi-master node"))
+  })
+
+  it("answers unavailable when the epic is not configured", async () => {
+    await expect(mmData([]).multimaster({ target: TARGET, query: {} })).rejects.toBeInstanceOf(NodeUnavailable)
+  })
+})

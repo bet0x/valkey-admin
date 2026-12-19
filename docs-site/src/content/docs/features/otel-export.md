@@ -109,6 +109,34 @@ Each point has the attribute `cpu.mode`, `user` or `system`. The three scopes ov
 - `valkey.cpu.time` also counts the I/O threads and the background threads.
 - `valkey.cpu.children.time` grows only when a fork exits, so a `BGSAVE` shows as one step.
 
+### Multi-master
+
+Exported only for a node of a [multi-master build](/features/multimaster/) (a node with the `# Multimaster` `INFO` section), from the `multimaster` epic. A plain Valkey exports none of them.
+
+| Name | Instrument | Unit | `INFO multimaster` field |
+|------|------------|------|--------------------------|
+| `valkey.multimaster.pending_frames` | UpDownCounter | `{frame}` | `mm_pending_frames` |
+| `valkey.multimaster.peers.configured` | UpDownCounter | `{peer}` | `mm_peers_configured` |
+| `valkey.multimaster.peers.connected` | UpDownCounter | `{peer}` | `mm_peers_connected` |
+| `valkey.multimaster.ready` | Gauge | `1` | `mm_ready` |
+| `valkey.multimaster.synced` | Gauge | `1` | `mm_synced` |
+| `valkey.multimaster.diverged_origins` | Gauge | `{origin}` | `mm_diverged_origins` |
+| `valkey.multimaster.divergences` | Counter | `{divergence}` | `mm_divergence_detected` |
+| `valkey.multimaster.flow.holding` | Gauge | `1` | `mm_flow_holding` |
+| `valkey.multimaster.flow.link_lag` | Gauge | `ms` | `mm_flow_link_lag_ms` |
+| `valkey.multimaster.flow.holds` | Counter | `{hold}` | `mm_flow_holds` |
+| `valkey.multimaster.clock.skew` | Gauge | `us` | `mm_clock_skew_us` |
+| `valkey.multimaster.ops.entries` | UpDownCounter | `{entry}` | `mm_ops_entries` |
+| `valkey.multimaster.mvcc.key_clocks` | UpDownCounter | `{clock}` | `mvcc_key_clock_entries` |
+| `valkey.multimaster.frames.stale_relayed` | Counter | `{frame}` | `rreplay_stale_relayed` |
+| `valkey.multimaster.frames.dropped` | Counter | `{frame}` | `upstream_runtime_replay_pending_dropped` |
+| `valkey.multimaster.link.up` | Gauge | `1` | `state=up` of each `master_<n>` line |
+| `valkey.multimaster.link.apply_lag` | Gauge | `ms` | `replay_lag_ms` of each `master_<n>` line |
+| `valkey.multimaster.link.pending_frames` | UpDownCounter | `{frame}` | `replay_pending_frames` of each `master_<n>` line |
+| `valkey.multimaster.link.clock_offset` | Gauge | `us` | `clock_offset_us` of each `master_<n>` line, when the link has a clock sample |
+
+Each `link.*` point has the attribute `valkey.multimaster.peer`, the `host:port` of the peer. For an alert on a divergence, use `valkey_multimaster_diverged_origins > 0`; for a peer that is down, `valkey_multimaster_link_up == 0`.
+
 ### Not exported
 
 - Command logs, `MONITOR` output, hot keys and big keys. Key names as labels would make the series count unbounded.

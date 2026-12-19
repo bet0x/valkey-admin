@@ -62,3 +62,9 @@ export const cpuQuerySchema = z.object({
   since: optionalInt(),
   until: optionalInt(),
 })
+
+export const multimasterQuerySchema = z.object({
+  maxPoints: optionalInt({ min: 4, max: 600, abs: true }),
+  since: optionalInt(),
+  until: optionalInt(),
+})

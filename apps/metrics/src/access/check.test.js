@@ -409,13 +409,13 @@ describe("checkAccess: pages", () => {
     }
   })
 
-  it("checks the node dashboard and its history for that page", async () => {
+  it("checks the node dashboard, its history and its multi-master history for that page", async () => {
     const client = fakeClient(twoNodes())
     const verdict = await run(client, { page: "nodeDashboard", targets: [A] })
-    expect(Object.keys(verdict.features)).toEqual(["nodeDashboard", "dashboard"])
+    expect(Object.keys(verdict.features)).toEqual(["nodeDashboard", "dashboard", "multimaster"])
     const dryruns = client.calls.filter((c) => String(c.args[1]) === "DRYRUN")
     expect(dryruns.map((c) => c.args.slice(3).map(String).join(" "))).toEqual([
-      "INFO", "MEMORY STATS", "INFO cpu", "INFO memory", "INFO keyspace",
+      "INFO", "MEMORY STATS", "INFO cpu", "INFO memory", "INFO keyspace", "INFO multimaster",
     ])
     expect(client.calls.some((c) => String(c.args[1]) === "GETUSER")).toBe(false)
   })

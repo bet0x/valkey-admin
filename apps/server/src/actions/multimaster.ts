@@ -1,0 +1,160 @@
+import { GlideClusterClient, type GlideClient, type Routes } from "@valkey/valkey-glide"
+import {
+  MULTIMASTER_CONFIG_NAMES,
+  MULTIMASTER_INFO_SECTIONS,
+  VALKEY,
+  parseMultimasterInfo,
+  toNodeId,
+  type MultimasterNodeReport,
+  type MultimasterPayload
+} from "valkey-common"
+import { topologyOf } from "../cluster-records"
+import { collectorNodeIdOf, denialText, featureGate, targetOf } from "../user-collectors"
+import { type Deps, collectorFetch, nodeTargetOf, safeSend, withDeps, type NodeTarget } from "./utils"
+import type WebSocket from "ws"
+
+type Target = { nodeId: string; host: string; port: number; route?: Routes }
+
+/**
+ * The nodes that the multi-master view reads: the standalone node of the
+ * connection, or each primary of the cluster record of a cluster connection.
+ * The address comes from the connection or the record, never from a request.
+ */
+const targetsOf = (connectionId: string, clusterId: string | undefined, deps: Pick<Deps, "ownerState">): Target[] => {
+  const topology = clusterId && deps.ownerState ? topologyOf(deps.ownerState, clusterId) : undefined
+  if (topology) {
+    return Object.entries(topology).map(([nodeId, node]) => {
+      const port = Number(node.port)
+      return { nodeId, host: node.host, port, route: { type: "routeByAddress", host: node.host, port } }
+    })
+  }
+  const seed = deps.ownerState?.seed
+  return [{ nodeId: toNodeId(connectionId), host: seed?.host ?? "?", port: seed?.port ?? 0 }]
+}
+
+/** A `CONFIG GET` reply as a map: RESP3 gives a map (a record or `{ key, value }` rows), RESP2 a flat list. */
+export const configReplyToMap = (reply: unknown): Record<string, string> => {
+  const out: Record<string, string> = Object.create(null)
+  if (Array.isArray(reply)) {
+    if (reply.every((e) => e !== null && typeof e === "object" && "key" in e && "value" in e)) {
+      for (const { key, value } of reply as { key: unknown; value: unknown }[]) out[String(key)] = String(value)
+    } else {
+      for (let i = 0; i + 1 < reply.length; i += 2) out[String(reply[i])] = String(reply[i + 1])
+    }
+  } else if (reply !== null && typeof reply === "object") {
+    for (const [key, value] of Object.entries(reply)) out[key] = String(value)
+  }
+  return out
+}
+
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+type Client = GlideClient | GlideClusterClient
+
+const send = (client: Client, args: string[], route: Routes | undefined): Promise<unknown> =>
+  client instanceof GlideClusterClient
+    ? client.customCommand(args, route ? { route } : undefined)
+    : (client as GlideClient).customCommand(args)
+
+/**
+ * The multi-master state of one node: `INFO replication multimaster`, then,
+ * on a multi-master node only, `CONFIG GET` of the multi-master configs. A
+ * failed `CONFIG GET` (an ACL that denies it) keeps the INFO data.
+ */
+export const readNode = async (client: Client, target: Target): Promise<MultimasterNodeReport> => {
+  const base = { nodeId: target.nodeId, address: `${target.host}:${target.port}` }
+  let info: unknown
+  try {
+    info = await send(client, ["INFO", ...MULTIMASTER_INFO_SECTIONS], target.route)
+  } catch (error) {
+    return { ...base, error: errorText(error) }
+  }
+  const multimaster = parseMultimasterInfo(typeof info === "string" ? info : String(info ?? ""))
+  if (!multimaster) return { ...base, multimaster: null }
+  try {
+    const configs = configReplyToMap(await send(client, ["CONFIG", "GET", ...MULTIMASTER_CONFIG_NAMES], target.route))
+    return { ...base, multimaster, configs }
+  } catch (error) {
+    return { ...base, multimaster, configs: null, configError: errorText(error) }
+  }
+}
+
+/**
+ * The multi-master state of the nodes of a connection, read with the
+ * connection's own client (the user's credentials and ACL), as the cluster
+ * topology reads INFO. No collector is involved. A plain Valkey node answers
+ * `multimaster: null`.
+ */
+export const multimasterRequested = withDeps<Deps, void>(
+  async ({ ws, clients, connectionId, action, ownerState }) => {
+    const clusterId = typeof action.payload.clusterId === "string" && action.payload.clusterId ? action.payload.clusterId : undefined
+    const connection = clients.get(connectionId)
+    if (!connection) {
+      safeSend(ws, JSON.stringify({
+        type: VALKEY.MULTIMASTER.multimasterError,
+        payload: { connectionId, ...(clusterId && { clusterId }), error: "The connection is not open" },
+      }))
+      return
+    }
+    const targets = targetsOf(connectionId, clusterId, { ownerState })
+    const nodes = await Promise.all(targets.map((target) => readNode(connection.client, target)))
+    const payload: MultimasterPayload = { connectionId, ...(clusterId && { clusterId }), nodes, fetchedAt: Date.now() }
+    safeSend(ws, JSON.stringify({ type: VALKEY.MULTIMASTER.multimasterFulfilled, payload }))
+  },
+)
+
+/** A history error. `errorKind` is `collector-access` with the access state, or `unavailable` for a node with no history. */
+const sendHistoryError = (
+  ws: WebSocket,
+  replyId: NodeTarget["replyId"],
+  error: unknown,
+  { accessState, unavailable = false }: { accessState?: string; unavailable?: boolean } = {},
+) => {
+  if (!accessState && !unavailable) console.error(error)
+  const kind = accessState ? { errorKind: "collector-access", accessState } : unavailable ? { errorKind: "unavailable" } : {}
+  safeSend(ws, JSON.stringify({
+    type: VALKEY.MULTIMASTER.multimasterHistoryError,
+    payload: { ...replyId, error: errorText(error), ...kind },
+  }))
+}
+
+/**
+ * The multi-master history of one node, from the `multimaster` epic of the
+ * collector that bound the connection, after the access check of the
+ * `multimaster` feature of the node dashboard page.
+ */
+export const multimasterHistoryRequested = withDeps<Deps, void>(
+  async ({ ws, action, connectionId, ownerState }) => {
+    const { nodeId: requestedNodeId, timeRange } = action.payload as { nodeId?: string; timeRange?: number }
+    const { nodeId, replyId } = nodeTargetOf(connectionId, requestedNodeId, ownerState)
+    const recordNodeId = "nodeId" in replyId ? nodeId : undefined
+    const gate = await featureGate(ws, ownerState, connectionId, "multimaster", recordNodeId)
+    if ("denied" in gate) {
+      sendHistoryError(ws, replyId, new Error(denialText(gate.denied)), { accessState: gate.denied.state })
+      return
+    }
+    const collectorNodeId = collectorNodeIdOf(gate.handle, ownerState!, connectionId, recordNodeId)
+    if (!collectorNodeId) {
+      sendHistoryError(ws, replyId, new Error("The node is not collected now"), { accessState: "not-verified" })
+      return
+    }
+    try {
+      const range = typeof timeRange === "number" && timeRange > 0 ? timeRange : 60 * 60 * 1000
+      const response = await collectorFetch(targetOf(gate.handle), "GET", `/nodes/${encodeURIComponent(collectorNodeId)}/multimaster`, {
+        since: Date.now() - range, maxPoints: 120,
+      })
+      if (response.status === 503) {
+        const body = await response.json().catch(() => ({})) as { error?: string }
+        sendHistoryError(ws, replyId, new Error(body.error ?? "The collector has no multi-master data for this node"), { unavailable: true })
+        return
+      }
+      if (!response.ok) throw new Error(`Collector responded with ${response.status}`)
+      safeSend(ws, JSON.stringify({
+        type: VALKEY.MULTIMASTER.multimasterHistoryFulfilled,
+        payload: { ...replyId, history: await response.json() },
+      }))
+    } catch (error) {
+      sendHistoryError(ws, replyId, error)
+    }
+  },
+)

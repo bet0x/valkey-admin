@@ -24,7 +24,8 @@ export type AccessState = (typeof ACCESS_STATES)[number]
 /** The features of each page that shows collector data. The order is the order of the verdict. */
 export const PAGE_FEATURES = {
   // A node dashboard shows one node: its cards (`INFO`, `MEMORY STATS`) and its history.
-  nodeDashboard: ["nodeDashboard", "dashboard"],
+  // `multimaster` is the multi-master history of the node (`INFO multimaster`).
+  nodeDashboard: ["nodeDashboard", "dashboard", "multimaster"],
   activity: ["commandLogs", "bigKeys", "hotKeysSlots", "hotKeysMonitor", "monitor"],
   settings: ["settings"],
 } as const
@@ -63,7 +64,7 @@ export const COLLECTOR_AUTH_FAILED_EXIT_CODE = 78
 /** The collection streams of a collector, one name for each kind of data. */
 export const EPIC_NAMES = [
   "memory", "cpu", "slowlog_len", "commandlog_slow", "commandlog_large_reply", "commandlog_large_request", "monitor",
-  "bigkeys", "hotslots",
+  "bigkeys", "hotslots", "multimaster",
 ] as const
 
 export type EpicName = (typeof EPIC_NAMES)[number]

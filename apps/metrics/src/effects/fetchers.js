@@ -1,12 +1,14 @@
 import * as R from "ramda"
 import { Decoder, InfoOptions } from "@valkey/valkey-glide"
-import { NONCE_IN_TEXT, NONCE_PREFIX, isLfuPolicy } from "valkey-common"
+import {
+  MULTIMASTER_HISTORY_METRICS, NONCE_IN_TEXT, NONCE_PREFIX, isLfuPolicy, multimasterHistoryValues, parseMultimasterInfo
+} from "valkey-common"
 import { calculateHotKeysFromHotSlots } from "../analyzers/calculate-hot-keys.js"
 import { enrichHotKeys } from "../analyzers/enrich-hot-keys.js"
 import { scanBigKeys } from "../analyzers/scan-big-keys.js"
 import {
   BIGKEYS, COMMANDLOG_LARGE_REQUEST, COMMANDLOG_SLOW, COMMANDLOG_TYPE, COMMANDLOG_LARGE_REPLY, CPU, DEFAULT_TOP_N, HOTSLOTS,
-  KEYS_COUNT_PREFIX, MEMORY
+  KEYS_COUNT_PREFIX, MEMORY, MULTIMASTER
 } from "../utils/constants.js"
 import {
   parseCommandLogs,
@@ -62,6 +64,12 @@ const memoryRows = (metrics, keyspace, ts) => {
     ],
   ]
   return R.pipe(finitePairs, kvPairsToRows(ts))(derivedPairs)
+}
+
+/** The `multimaster` rows of one node: one row for each history metric that the node reports. */
+export const multimasterRows = (node, ts) => {
+  const values = multimasterHistoryValues(node)
+  return MULTIMASTER_HISTORY_METRICS.flatMap((metric) => (values[metric] === undefined ? [] : [{ ts, metric, value: values[metric] }]))
 }
 
 const cpuRows = (raw, ts) => R.pipe(parseInfoToPairs, finitePairs, kvPairsToRows(ts))(raw)
@@ -221,6 +229,29 @@ export const makeNodeFetcher = (client, {
       )
       return [commandLogRow(epic, type, entries)]
     })])),
+
+    // `INFO multimaster` of each node. A node without multi-master (a plain Valkey) is skipped, not failed.
+    [MULTIMASTER]: async () => {
+      const list = targets()
+      if (list.length === 0) return []
+      const replies = await pollInfo(client, list, [MULTIMASTER])
+      const ts = Date.now()
+      return list.flatMap((target) => {
+        const reply = replies.get(`${target.host}:${target.port}`)
+        if (typeof reply !== "string") {
+          report(MULTIMASTER, target.nodeId, reply?.message ?? "no reply")
+          return []
+        }
+        const node = parseMultimasterInfo(reply)
+        if (!node) {
+          report(MULTIMASTER, target.nodeId, "the node is not a multi-master node", true)
+          return []
+        }
+        report(MULTIMASTER, target.nodeId, null)
+        notify(target, MULTIMASTER, () => node)
+        return multimasterRows(node, ts).map((row) => ({ nodeId: target.nodeId, row }))
+      })
+    },
 
     // Every key of each database: `MEMORY USAGE`, `TYPE` and `TTL` for each key.
     [BIGKEYS]: () => perTarget(BIGKEYS, (target) => eachDatabase(async (dbClient) => {

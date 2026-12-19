@@ -68,7 +68,7 @@ ACL SETUSER va_collector on >PASSWORD resetkeys %R~* resetchannels -@all
 
 | Commands | Reason |
 |----------|--------|
-| `ping`, `hello`, `info`, `client\|setname`, `client\|setinfo` | Connect, and read CPU, memory and keyspace data |
+| `ping`, `hello`, `info`, `client\|setname`, `client\|setinfo` | Connect, and read CPU, memory, keyspace and multi-master data |
 | `cluster\|slots`, `cluster\|shards` | Read the topology, and follow failover and scale-out |
 | `cluster\|slot-stats` | Hot keys from hot slots |
 | `commandlog\|get` | Command logs |
@@ -113,7 +113,7 @@ A connection gets its collector when it connects. When no collector bound it, th
 | Self-managed Valkey | Create the account above on every node. | Full check |
 | Amazon ElastiCache (node-based clusters) | Create the account in an ElastiCache user group. IAM auth works (`auth.type: iam`); the user name must equal the user id. | Full check |
 | Amazon ElastiCache Serverless | Not supported. It blocks `client list`, `monitor`, `commandlog`, `memory` and `object`. | – |
-| Google Cloud Memorystore for Valkey | `auth.type: gcp-iam` or `password`. Memorystore blocks every `ACL` subcommand. | Probes on the user's own connection for the dashboard and command logs. Big keys, hot keys and MONITOR are `check-unavailable`. |
+| Google Cloud Memorystore for Valkey | `auth.type: gcp-iam` or `password`. Memorystore blocks every `ACL` subcommand. | Probes on the user's own connection for the dashboard, the multi-master history and command logs. Big keys, hot keys and MONITOR are `check-unavailable`. |
 
 ## Examples
 

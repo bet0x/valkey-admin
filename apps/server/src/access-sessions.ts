@@ -115,6 +115,7 @@ const sameFeatures = (a: Record<string, FeatureAccess> | undefined, b: Record<st
 const PROBES: Partial<Record<Feature, string[][]>> = {
   dashboard: [["INFO", "cpu"], ["INFO", "memory"], ["INFO", "keyspace"]],
   nodeDashboard: [["INFO"], ["MEMORY", "STATS"]],
+  multimaster: [["INFO", "multimaster"]],
   commandLogs: [["COMMANDLOG", "GET", "0", "slow"], ["COMMANDLOG", "GET", "0", "large-request"], ["COMMANDLOG", "GET", "0", "large-reply"]],
   settings: [["INFO"]],
 }

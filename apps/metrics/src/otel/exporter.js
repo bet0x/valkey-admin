@@ -5,16 +5,19 @@ import { detectResources, envDetector, resourceFromAttributes } from "@opentelem
 import { MeterProvider, PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics"
 import { APP_VERSION } from "valkey-common"
 import { isValidPollMs } from "../config-schema.js"
-import { CPU, MEMORY } from "../utils/constants.js"
+import { CPU, MEMORY, MULTIMASTER } from "../utils/constants.js"
 import { makeInfoCache } from "./info-cache.js"
 import {
   CPU_METRICS,
   INSTRUMENT,
   KEYSPACE_METRICS,
   MEMORY_METRICS,
+  MULTIMASTER_LINK_METRICS,
+  MULTIMASTER_METRICS,
   cpuObservations,
   keyspaceObservations,
-  memoryObservations
+  memoryObservations,
+  multimasterObservations
 } from "./metric-registry.js"
 
 // All OTel imports above are static on purpose. The Electron package ships only
@@ -139,7 +142,8 @@ export const startOtelExporter = ({ intervalMs, resource, cache, log, exporter, 
   const meter = meterProvider.getMeter(METER_NAME, APP_VERSION)
 
   const instruments = Object.fromEntries(
-    [...MEMORY_METRICS, ...KEYSPACE_METRICS, ...CPU_METRICS].map((metric) => [metric.name, createInstrument(meter, metric)]),
+    [...MEMORY_METRICS, ...KEYSPACE_METRICS, ...CPU_METRICS, ...MULTIMASTER_METRICS, ...MULTIMASTER_LINK_METRICS]
+      .map((metric) => [metric.name, createInstrument(meter, metric)]),
   )
 
   let seenDbIndexes = new Set()
@@ -150,6 +154,7 @@ export const startOtelExporter = ({ intervalMs, resource, cache, log, exporter, 
       ...memoryObservations(cache.memory()),
       ...keyspace.observations,
       ...cpuObservations(cache.cpu()),
+      ...multimasterObservations(cache.multimaster?.()),
     ]
     observations.forEach(({ name, value, attributes }) => result.observe(instruments[name], value, attributes))
   }, Object.values(instruments))
@@ -230,7 +235,7 @@ export const maybeStartNodeOtel = ({ cfg, env, collectorName, log, makeExporter,
 
   return {
     onInfo: (target, kind, data) => {
-      if (failed || (kind !== MEMORY && kind !== CPU)) return
+      if (failed || (kind !== MEMORY && kind !== CPU && kind !== MULTIMASTER)) return
       let entry
       try {
         entry = nodeFor(target)
@@ -241,7 +246,8 @@ export const maybeStartNodeOtel = ({ cfg, env, collectorName, log, makeExporter,
         return
       }
       if (kind === MEMORY) entry.cache.setMemory(data)
-      else entry.cache.setCpu(data)
+      else if (kind === CPU) entry.cache.setCpu(data)
+      else entry.cache.setMultimaster(data)
     },
     removeNode: async (nodeId) => {
       const entry = nodes.get(nodeId)

@@ -82,6 +82,44 @@ export const KEYSPACE_METRICS = [
   { name: "valkey.db.expires", instrument: INSTRUMENT.UP_DOWN_COUNTER, unit: "{key}", field: "expires" },
 ]
 
+const gauge = (name, unit, value) => ({ name, instrument: INSTRUMENT.GAUGE, unit, value })
+const upDown = (name, unit, value) => ({ name, instrument: INSTRUMENT.UP_DOWN_COUNTER, unit, value })
+const counter = (name, unit, value) => ({ name, instrument: INSTRUMENT.COUNTER, unit, value })
+const bit = (value) => (value ? 1 : 0)
+
+/**
+ * `INFO MULTIMASTER` values of a multi-master node (the parsed node of
+ * `parseMultimasterInfo`). Each `value` returns undefined for a field that the
+ * node does not report, so an older server exports fewer metrics.
+ */
+export const MULTIMASTER_METRICS = [
+  upDown("valkey.multimaster.pending_frames", "{frame}", (n) => n.pendingFrames),
+  upDown("valkey.multimaster.peers.configured", "{peer}", (n) => n.peersConfigured),
+  upDown("valkey.multimaster.peers.connected", "{peer}", (n) => n.peersConnected),
+  gauge("valkey.multimaster.ready", "1", (n) => bit(n.ready)),
+  gauge("valkey.multimaster.synced", "1", (n) => bit(n.synced)),
+  gauge("valkey.multimaster.diverged_origins", "{origin}", (n) => n.convergence.divergedOrigins),
+  counter("valkey.multimaster.divergences", "{divergence}", (n) => n.convergence.divergenceDetected),
+  gauge("valkey.multimaster.flow.holding", "1", (n) => bit(n.flow.holding)),
+  gauge("valkey.multimaster.flow.link_lag", "ms", (n) => n.flow.linkLagMs),
+  counter("valkey.multimaster.flow.holds", "{hold}", (n) => n.flow.holds),
+  gauge("valkey.multimaster.clock.skew", "us", (n) => n.clock.skewUs),
+  upDown("valkey.multimaster.ops.entries", "{entry}", (n) => n.stateSize.opsEntries),
+  upDown("valkey.multimaster.mvcc.key_clocks", "{clock}", (n) => n.stateSize.keyClocks),
+  counter("valkey.multimaster.frames.stale_relayed", "{frame}", (n) => n.frames.staleRelayed),
+  counter("valkey.multimaster.frames.dropped", "{frame}", (n) => n.frames.pendingDropped),
+]
+
+/** Values of each peer link (`master_<n>`), with the peer address as `valkey.multimaster.peer`. */
+export const MULTIMASTER_LINK_METRICS = [
+  gauge("valkey.multimaster.link.up", "1", (l) => bit(l.up)),
+  gauge("valkey.multimaster.link.apply_lag", "ms", (l) => l.replayLagMs),
+  upDown("valkey.multimaster.link.pending_frames", "{frame}", (l) => l.pendingFrames),
+  gauge("valkey.multimaster.link.clock_offset", "us", (l) => l.clockOffsetUs),
+]
+
+export const MULTIMASTER_PEER = "valkey.multimaster.peer"
+
 export const CPU_MODE = "cpu.mode"
 export const DB_INDEX = "valkey.db.index"
 
@@ -118,4 +156,25 @@ export const keyspaceObservations = (current = {}, seen = new Set()) => {
     return KEYSPACE_METRICS.map((metric) => ({ name: metric.name, value: row[metric.field], attributes: { [DB_INDEX]: index } }))
   }, [...nextSeen].sort((a, b) => Number(a) - Number(b)))
   return { observations, seen: nextSeen }
+}
+
+/**
+ * `[{ name, value, attributes }]` for a multi-master node: the node metrics,
+ * then the metrics of each peer link with the peer address. No node (a plain
+ * Valkey) gives no point.
+ */
+export const multimasterObservations = (node) => {
+  if (!node) return []
+  const points = []
+  for (const metric of MULTIMASTER_METRICS) {
+    const value = metric.value(node)
+    if (Number.isFinite(value)) points.push({ name: metric.name, value, attributes: NO_ATTRIBUTES })
+  }
+  for (const link of node.links ?? []) {
+    for (const metric of MULTIMASTER_LINK_METRICS) {
+      const value = metric.value(link)
+      if (Number.isFinite(value)) points.push({ name: metric.name, value, attributes: { [MULTIMASTER_PEER]: link.address } })
+    }
+  }
+  return points
 }
