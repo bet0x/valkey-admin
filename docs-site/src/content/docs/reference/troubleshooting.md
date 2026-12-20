@@ -213,7 +213,7 @@ The collector of the deployment has no `multimaster` epic, or the node is not a 
 
 A node that restarted with a new origin id leaves its old id on its peers. No link names the old id, and its age grows. It also keeps `mm_mesh_closed` at 0, so tombstones go only by `mvcc-tombstone-max-age`.
 
-**Fix:** None in Valkey Admin yet: Valkey has no command to forget an old origin. A node takes its origin id from its RDB file, so a node that restarts without an RDB file (for example with `save ""` and no AOF, or with AOF only) gets a new id. To keep the id, let the node save an RDB file, or set `multi-master-origin-id`. See [Known Limitations](/reference/limitations/#multi-master).
+**Fix:** If the old node will not come back, run `MULTIMASTER FORGET <origin-id>` on one node, with the full id that the tooltip of the stale origin and the alert give. The other nodes remove the id with it. Valkey Admin does not run the command. A node takes its origin id from its RDB file, so a node that restarts without an RDB file (for example with `save ""` and no AOF, or with AOF only) gets a new id. To keep the id, let the node save an RDB file, or set `multi-master-origin-id`. See [Known Limitations](/reference/limitations/#multi-master).
 
 ---
 

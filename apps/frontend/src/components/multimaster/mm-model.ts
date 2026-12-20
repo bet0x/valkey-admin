@@ -1,6 +1,6 @@
 import { buildConnectionId, normalizeEndpoint } from "@common/src/connection-id.ts"
 import {
-  duplicateOrigins, pendingFramesOf, type DigestAgreement, type MultimasterConfigSpec, type Mesh, type MeshEdge, type MeshMember,
+  duplicateOrigins, type DigestAgreement, type MultimasterConfigSpec, type Mesh, type MeshEdge, type MeshMember,
   type MultimasterAlertCode, type MultimasterLink,
   type MultimasterReplica
 } from "@common/src/multimaster.ts"
@@ -69,13 +69,16 @@ export const flowOf = (perSec: number | undefined, unit: "frames" | "bytes", hel
 
 /**
  * The frames per second from the member of `edge.from` to the member of
- * `edge.to`: `replay_tx_frames` of the sender, else `replay_rx_frames` of the
- * receiver when it counts them.
+ * `edge.to`: `replay_rx_frames` of the receiver when its server counts each
+ * frame there (`rxCountsAll`), else `replay_tx_frames` of the sender, else
+ * `replay_rx_frames` of the receiver when an older server counts some frames.
  */
 export const laneRate = (sender: ConnectionReport | undefined, edge: MeshEdge | undefined,
   receiver: ConnectionReport | undefined, back: MeshEdge | undefined): number | undefined => {
+  const rx = receiver && back ? receiver.traffic?.rates?.links[back.link.address]?.rxPerSec : undefined
+  if (back?.link.rxCountsAll && rx !== undefined) return rx
   if (sender && edge) return sender.traffic?.rates?.links[edge.link.address]?.txPerSec
-  if (receiver && back && (back.link.rxFrames ?? 0) > 0) return receiver.traffic?.rates?.links[back.link.address]?.rxPerSec
+  if (back && (back.link.rxFrames ?? 0) > 0) return rx
   return undefined
 }
 
@@ -92,6 +95,8 @@ export const fmtMs = (n: number | undefined) => (n === undefined ? "—" : `${nu
 /** µs as ms with 2 decimals. */
 export const fmtUsAsMs = (n: number | undefined) => (n === undefined ? "—" : `${(n / 1000).toFixed(2)} ms`)
 export const fmtSeconds = (n: number | undefined) => (n === undefined ? "—" : `${numberFormat.format(n)} s`)
+/** `last_io_seconds_ago` of a link: -1 means no input yet. */
+export const fmtIoSeconds = (n: number | undefined) => (n !== undefined && n < 0 ? "never" : fmtSeconds(n))
 /** The first 8 hex digits of an origin id. */
 export const shortOrigin = (id: string | undefined) => (id ? `${id.slice(0, 8)}…` : "—")
 
@@ -140,10 +145,10 @@ export interface LinkRow {
   link: MultimasterLink
   /** `rreplay-pending-max-entries` of the node, when CONFIG GET answered and it is not 0. */
   pendingCap?: number
-  /** The node is a plain read replica: its pending frames mean nothing. */
-  plainReplica: boolean
-  /** Frames per second that the node sends on the link, from its last two reads. */
-  perSec?: number
+  /** Frames per second that the node sends on the link (`replay_tx_frames`), from its last two reads. */
+  outPerSec?: number
+  /** Frames per second that the node gets on the link (`replay_rx_frames`), from its last two reads. */
+  inPerSec?: number
 }
 
 const TONE_RANK = { down: 0, syncing: 1, none: 2, up: 3 } as const
@@ -158,8 +163,8 @@ export const linkRows = (reports: ConnectionReport[], names: Map<string, string>
         to: names.get(link.address) ?? link.address,
         link,
         ...(cap > 0 && { pendingCap: cap }),
-        plainReplica: r.node.kind === "replica",
-        perSec: r.traffic?.rates?.links[link.address]?.txPerSec,
+        outPerSec: r.traffic?.rates?.links[link.address]?.txPerSec,
+        inPerSec: r.traffic?.rates?.links[link.address]?.rxPerSec,
       }))
     })
     .sort((x, y) => TONE_RANK[linkTone(x.link)] - TONE_RANK[linkTone(y.link)]
@@ -201,7 +206,7 @@ export const topologySummary = (view: MeshView) => {
     replicas: view.replicas.length,
     linksUp: links.filter((l) => l.up).length,
     links: links.length,
-    pendingFrames: view.memberReports.reduce((sum, r) => sum + (pendingFramesOf(r.node) ?? 0), 0),
+    pendingFrames: view.memberReports.reduce((sum, r) => sum + r.node.pendingFrames, 0),
     maxLagMs: lags.length > 0 ? Math.max(...lags) : undefined,
   }
 }

@@ -66,12 +66,11 @@ describe("get_multimaster_status", () => {
     assert.deepStrictEqual(status, { nodes: [{ address: "127.0.0.1:7894", multimaster: false }], meshAlerts: [] })
   })
 
-  it("reports a plain replica of a member as a read replica with its primary, without pending frames", () => {
+  it("reports a plain replica of a member as a read replica with its primary", () => {
     const [node] = toStatus([payload("demo-replica", 7925, 1000)]).nodes
     assert.strictEqual(node.status, "disabled")
     assert.strictEqual(node.kind, "replica")
     assert.deepStrictEqual(node.primary, { address: "10.79.20.11:6379", linkStatus: "up", lastIoSeconds: 0, syncInProgress: false })
-    assert.strictEqual(node.pendingFrames, undefined)
     assert.deepStrictEqual(node.alerts, [])
   })
 

@@ -5,7 +5,7 @@ import {
 import type { MeshEdge, MeshMember, MultimasterLink } from "@common/src/multimaster.ts"
 import type { ConnectionReport } from "@/state/valkey-features/multimaster/multimasterSelectors"
 
-const link = (address: string, rxFrames = 0) => ({ address, up: true, rxFrames }) as MultimasterLink
+const link = (address: string, rxFrames = 0, rxCountsAll = false) => ({ address, up: true, rxFrames, rxCountsAll }) as MultimasterLink
 const edge = (from: string, to: string, l: MultimasterLink): MeshEdge => ({ from, to, link: l })
 const report = (links: Record<string, { txPerSec?: number; rxPerSec?: number }>, replicas = {}, fromPrimary?: number) =>
   ({
@@ -44,7 +44,14 @@ describe("rates", () => {
     expect(rateWords(undefined, "bytes")).toBe("no bytes per second yet")
   })
 
-  it("takes the frames of a lane from the sender, else from the receiver when it counts them", () => {
+  it("takes the frames of a lane from the receiver when its server counts each frame it gets", () => {
+    const ab = edge("a", "b", link("b:1"))
+    const ba = edge("b", "a", link("a:1", 0, true))
+    expect(laneRate(report({ "b:1": { txPerSec: 0 } }), ab, report({ "a:1": { rxPerSec: 40 } }), ba)).toBe(40)
+    expect(laneRate(report({ "b:1": { txPerSec: 7 } }), ab, report({ "a:1": {} }), ba)).toBe(7)
+  })
+
+  it("takes the frames of a lane from an older sender, else from the receiver when it counts them", () => {
     const ab = edge("a", "b", link("b:1"))
     const ba = edge("b", "a", link("a:1", 10))
     expect(laneRate(report({ "b:1": { txPerSec: 7 } }), ab, undefined, undefined)).toBe(7)

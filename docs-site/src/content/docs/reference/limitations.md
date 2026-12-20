@@ -23,9 +23,8 @@ For runtime issues and fixes, see the [Troubleshooting guide](/reference/trouble
 ## Multi-master
 
 - **The mesh is what the open connections report.** Valkey has no command that lists the peers of a multi-master node with their state, and Valkey Admin keeps no passwords on the server. A peer without an open connection shows only what its peers report about their links to it. Open a connection to each node (**Connect** on the Multi-Master page) to see the whole mesh.
-- **No way to remove an old origin.** A node that restarts with a new origin id leaves the old id on its peers, where it shows as a stale origin and keeps the mesh from closing. Valkey has no command yet to forget it, so Valkey Admin offers none.
+- **No button to remove an old origin.** A node that restarts with a new origin id leaves the old id on its peers, where it shows as a stale origin and keeps the mesh from closing. Valkey Admin shows the command that removes it (`MULTIMASTER FORGET <origin-id>`), but does not run it.
 - **Counter alerts need two reads.** Dropped frames and stream tag conflicts raise an alert only when the counter grows between two reads, so the first read after a connect, or a page that opens, raises none of them.
-- **No pending frames on a plain replica.** On a plain replica of a multi-master node (`mm_status:disabled`), `mm_pending_frames` grows with the load and is never acknowledged, so Valkey Admin does not show or export it.
 
 ## TLS
 

@@ -1,4 +1,5 @@
 import { useState } from "react"
+import { linkStateText } from "@common/src/multimaster.ts"
 import { StatCard } from "../ui/stat-card"
 import { SectionHeader } from "../ui/section-header"
 import { TooltipIcon } from "../ui/tooltip-icon"
@@ -6,12 +7,15 @@ import { Button } from "../ui/button"
 import { MeshGraph, MeshLegend } from "./mesh-graph"
 import { DataTable, SeverityBadge, StatusBadge, Td, Th, Tr } from "./mm-ui"
 import {
-  GRAPH_MAX_MEMBERS, displayAddresses, fmtMs, fmtNumber, fmtSeconds, fmtUsAsMs, linkRows, linkTone, readReplicaRows, shortOrigin,
+  GRAPH_MAX_MEMBERS, displayAddresses, fmtIoSeconds, fmtMs, fmtNumber, fmtSeconds, fmtUsAsMs, linkRows, linkTone, readReplicaRows, shortOrigin,
   topologySummary
 } from "./mm-model"
 import type { MeshView } from "@/state/valkey-features/multimaster/multimasterSelectors"
 
-const FRAMES_TOOLTIP = "Frames per second that the From node sends: the growth of replay_tx_frames between two reads."
+const FRAMES_TOOLTIP = "Frames per second on the link of the From node, between two reads: in, the frames that it gets "
+  + "(replay_rx_frames; — on an older server that counts only some of them); out, the frames that it sends (replay_tx_frames)."
+const LAST_IO_TOOLTIP = "last_io_seconds_ago: seconds since the last I/O on the link; on a link that is not up, since the last input. "
+  + "never: no input yet."
 const PENDING_TOOLTIP = "replay_pending_frames: frames sent that wait for an ACK, of rreplay-pending-max-entries. "
   + "At the cap the node drops frames and repairs them with a sync."
 
@@ -35,6 +39,8 @@ function PendingCell({ value, cap }: { value: number; cap?: number }) {
     </div>
   )
 }
+
+const fmtPerSec = (n: number | undefined) => (n === undefined ? "—" : fmtNumber(Math.round(n)))
 
 const Of = ({ value, total }: { value: number; total: number }) => (
   <span>{fmtNumber(value)}<span className="text-base font-normal text-muted-foreground"> / {fmtNumber(total)}</span></span>
@@ -64,13 +70,13 @@ export function TopologyTab({ view, ownKeys, memberErrors, onConnect }: Topology
         head={<>
           <Th>From</Th><Th>To</Th><Th>State</Th>
           <Th tooltip="primary stream: the link of the replication stream of the node; forward: another peer link.">Stream</Th>
-          <Th className="text-right" tooltip={FRAMES_TOOLTIP}>Frames/s</Th>
+          <Th className="text-right" tooltip={FRAMES_TOOLTIP}>Frames/s in / out</Th>
           <Th className="text-right" tooltip="replay_lag_ms: how far the peer is behind in applying frames.">Apply lag</Th>
           <Th className="text-right" tooltip={PENDING_TOOLTIP}>Pending frames</Th>
           <Th className="text-right" tooltip="replay_backlog: replay ids sent and not acknowledged.">Backlog</Th>
           <Th className="text-right" tooltip="clock_offset_us: clock of the peer minus the clock of this node.">Clock offset</Th>
           <Th className="text-right" tooltip="clock_rtt_us of the clock sample.">RTT</Th>
-          <Th className="text-right">Last I/O</Th>
+          <Th className="text-right" tooltip={LAST_IO_TOOLTIP}>Last I/O</Th>
           <Th>Sync</Th>
           <Th tooltip="Multi-master features that the peer does not support (an older version).">Versions</Th>
         </>}
@@ -78,7 +84,7 @@ export function TopologyTab({ view, ownKeys, memberErrors, onConnect }: Topology
       >
         {rows.length === 0 ? (
           <Tr><Td className="text-center text-muted-foreground" colSpan={13}>No peer link</Td></Tr>
-        ) : rows.map(({ from, to, link, pendingCap, plainReplica, perSec }) => {
+        ) : rows.map(({ from, to, link, pendingCap, inPerSec, outPerSec }) => {
           const tone = linkTone(link)
           return (
             <Tr key={`${from}-${link.index}`} severity={tone === "down" ? "critical" : undefined}>
@@ -86,17 +92,17 @@ export function TopologyTab({ view, ownKeys, memberErrors, onConnect }: Topology
               <Td className="font-mono">
                 <span title={to === link.address ? undefined : `${link.address} in INFO of ${from}`}>{to}</span>
               </Td>
-              <Td><SeverityBadge severity={link.up ? "ok" : "critical"}>{link.state}</SeverityBadge></Td>
+              <Td><SeverityBadge severity={link.up ? "ok" : "critical"}>{linkStateText(link)}</SeverityBadge></Td>
               <Td>{link.primaryStream ? "primary stream" : "forward"}</Td>
-              <Td className="text-right tabular-nums">{perSec === undefined ? "—" : fmtNumber(Math.round(perSec))}</Td>
-              <Td className="text-right tabular-nums">{fmtMs(link.replayLagMs)}</Td>
-              <Td className="text-right">
-                {plainReplica ? "—" : <PendingCell cap={pendingCap} value={link.pendingFrames} />}
+              <Td className="text-right tabular-nums">
+                {link.rxCountsAll ? fmtPerSec(inPerSec) : "—"} / {fmtPerSec(outPerSec)}
               </Td>
+              <Td className="text-right tabular-nums">{fmtMs(link.replayLagMs)}</Td>
+              <Td className="text-right"><PendingCell cap={pendingCap} value={link.pendingFrames} /></Td>
               <Td className="text-right tabular-nums">{fmtNumber(link.backlog)}</Td>
               <Td className="text-right tabular-nums">{fmtUsAsMs(link.clockOffsetUs)}</Td>
               <Td className="text-right tabular-nums">{fmtUsAsMs(link.clockRttUs)}</Td>
-              <Td className="text-right tabular-nums">{fmtSeconds(link.lastIoSeconds)}</Td>
+              <Td className="text-right tabular-nums">{fmtIoSeconds(link.lastIoSeconds)}</Td>
               <Td>
                 {link.fullsyncRequired || link.repairPending ? (
                   <SeverityBadge severity="warning">{link.fullsyncRequired ? "fullsync required" : "repair pending"}</SeverityBadge>

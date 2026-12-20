@@ -1,6 +1,6 @@
 import { BookCopy, Plug, Server } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
-import { statusSeverity, type MeshEdge, type MeshMember, type MultimasterLink } from "@common/src/multimaster.ts"
+import { linkStateText, statusSeverity, type MeshEdge, type MeshMember, type MultimasterLink } from "@common/src/multimaster.ts"
 import { Button } from "../ui/button"
 import { ButtonGroup } from "../ui/button-group"
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/tooltip"
@@ -314,7 +314,7 @@ const directionWords = (d: Direction) => {
   if (!d.link) return `${d.from} → ${d.to}: no report (${d.from} is not connected)`
   const parts = [
     rateWords(d.perSec, "frames"),
-    `link ${d.link.state}`,
+    `link ${linkStateText(d.link)}`,
     `apply lag ${fmtNumber(d.link.replayLagMs ?? 0)} ms`,
     `${fmtNumber(d.link.pendingFrames)} frames without ACK`,
     `backlog ${fmtNumber(d.link.backlog)}`,

@@ -23,7 +23,7 @@ import {
   multimasterFromFields,
   nextTrend,
   parseInfoList,
-  pendingFramesOf,
+  linkStateText,
   parseMultimasterInfo,
   statusSeverity,
   worstSeverity,
@@ -242,7 +242,6 @@ describe("multimasterKindOf", () => {
       assert.strictEqual(n.role, "slave")
       assert.strictEqual(n.primary?.up, true)
       assert.strictEqual(n.primary?.syncInProgress, false)
-      assert.strictEqual(pendingFramesOf(n), undefined)
     }
     const replica = node("demo-replica")
     assert.strictEqual(replica.primary?.address, "10.79.20.11:6379")
@@ -361,6 +360,7 @@ describe("multimasterAlerts", () => {
     const stale = alerts.filter((a) => a.code === "origin_stale")
     assert.ok(silent.length > 0 && silent.every((a) => a.severity === "warning" && /^127\.0\.0\.1:/.test(a.peer!)))
     assert.ok(stale.length > 0 && stale.every((a) => a.severity === "info" && /restart/.test(a.message)))
+    assert.ok(stale.every((a) => /MULTIMASTER FORGET [0-9a-f]{40}\.$/.test(a.message)))
   })
 
   it("warns about a flow hold and names the lagging link", () => {
@@ -451,11 +451,50 @@ describe("multimasterAlerts", () => {
 
 const codes2 = (n: MultimasterNode, trend?: MultimasterTrend) => multimasterAlerts(n, null, "n", trend).map((a) => `${a.severity}:${a.code}`)
 
-describe("pendingFramesOf", () => {
-  it("ignores mm_pending_frames of a plain replica of a multi-master node", () => {
-    assert.strictEqual(pendingFramesOf(node("plain-replica-7895")), undefined)
-    assert.strictEqual(pendingFramesOf(node("flow-hold-7891")), node("flow-hold-7891").pendingFrames)
-    assert.strictEqual(multimasterHistoryValues(node("plain-replica-7895")).pending_frames, undefined)
+// Real `INFO replication` and `INFO multimaster` of the compose demo on build 233ee52c9: mm1 and its plain replica.
+describe("server fields of build 233ee52c9", () => {
+  const mm1Text = fixture("rx-mm1")
+  const mm1 = node("rx-mm1")
+  const withLine = (index: number, change: (line: string) => string) => parseMultimasterInfo(mm1Text
+    .replace(new RegExp(`^(master_${index}:)(.*)$`, "m"), (_, key: string, value: string) => key + change(value)))!
+
+  it("reads offset_unit, down_seconds and that replay_rx_frames counts each frame", () => {
+    assert.deepStrictEqual(mm1.links.map((l) => [l.address, l.active, l.primaryStream, l.offsetUnit, l.downSeconds, l.rxCountsAll]), [
+      ["10.79.20.12:6379", true, true, "bytes", 0, true], ["10.79.20.13:6379", false, false, "clock", 0, true],
+    ])
+    assert.ok(node("healthy-7891").links.every((l) => !l.rxCountsAll && l.offsetUnit === undefined && l.downSeconds === undefined))
+  })
+
+  it("names the primary stream from active=1, not from master_host, on a server that reports offset_unit", () => {
+    const moved = parseMultimasterInfo(mm1Text.replace(/^master_host:.*$/m, "master_host:10.79.20.13"))!
+    assert.deepStrictEqual(moved.links.map((l) => l.primaryStream), [true, false])
+  })
+
+  it("says how long a link is down", () => {
+    const down = withLine(1, (v) => v.replace("state=up", "state=down").replace("down_seconds=0", "down_seconds=12"))
+    assert.strictEqual(linkStateText(down.links[1]), "down for 12 s")
+    assert.strictEqual(linkStateText({ state: "down", up: false, downSeconds: -1 }), "down (never up)")
+    assert.strictEqual(linkStateText({ state: "disconnected", up: false }), "disconnected")
+    assert.strictEqual(linkStateText(mm1.links[0]), "up")
+    assert.match(multimasterAlerts(down).find((a) => a.code === "link_down")!.message, /is down for 12 s\./)
+  })
+
+  it("reads the receive and reference counters", () => {
+    assert.deepStrictEqual(Object.keys(mm1.received).sort(), [
+      "echoFrames", "peerFrames", "refFallbacks", "refFrames", "refSent", "refViaDrops", "refViaSent", "refWaits", "streamFrames",
+    ])
+    assert.ok(Object.values(mm1.received).every((n) => typeof n === "number"))
+    assert.strictEqual(mm1.flow.stalledPeers, 0)
+    assert.strictEqual(mm1.flow.stalledIds, undefined)
+    assert.strictEqual(mm1.metrics.mm_epoch_flushes, 0)
+    assert.strictEqual(node("healthy-7891").received.streamFrames, undefined)
+  })
+
+  it("uses mm_pending_frames of a plain replica as the server reports it", () => {
+    const replica = node("rx-replica")
+    assert.strictEqual(replica.kind, "replica")
+    assert.strictEqual(replica.pendingFrames, 0)
+    assert.strictEqual(multimasterHistoryValues(replica).pending_frames, 0)
   })
 })
 

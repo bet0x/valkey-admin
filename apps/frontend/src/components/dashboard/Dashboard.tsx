@@ -9,7 +9,7 @@ import { singleMetricDescriptions } from "@common/src/dashboard-metrics"
 import { calculateHitRatio } from "@common/src/cache-hit-ratio"
 import { TooltipProvider } from "@radix-ui/react-tooltip"
 import { truncateText } from "@common/src/truncate-text"
-import { multimasterAlerts, pendingFramesOf, type MultimasterNode } from "@common/src/multimaster"
+import { multimasterAlerts, type MultimasterNode } from "@common/src/multimaster"
 import { AppHeader } from "../ui/app-header"
 import Accordion from "../ui/accordion"
 import CpuMemoryUsage from "./cpu-memory-usage"
@@ -129,9 +129,7 @@ export function Dashboard() {
     (max, link) => (link.replayLagMs === undefined ? max : Math.max(max ?? 0, link.replayLagMs)), undefined)
   const multimasterPath = clusterId ? `/${clusterId}/${id}/multimaster` : `/${id}/multimaster`
   const multimasterMetrics = multimaster
-    ? Object.fromEntries(MULTIMASTER_DASHBOARD_FIELDS
-      .filter((field) => !(field === "mm_pending_frames" && multimaster.kind === "replica"))
-      .map((field) => [field, multimaster.metrics[field] ?? null]))
+    ? Object.fromEntries(MULTIMASTER_DASHBOARD_FIELDS.map((field) => [field, multimaster.metrics[field] ?? null]))
     : undefined
 
   const messagingMetrics = {
@@ -255,7 +253,7 @@ export function Dashboard() {
                   className="flex-1"
                   label="Pending frames"
                   tooltip={<TooltipIcon description="Frames sent to peers that wait for an ACK (mm_pending_frames)." size={14} />}
-                  value={fmtNumber(pendingFramesOf(multimaster))}
+                  value={fmtNumber(multimaster.pendingFrames)}
                 />
                 <StatCard
                   className="flex-1"

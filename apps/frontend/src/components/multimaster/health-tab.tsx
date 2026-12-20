@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react"
 import { useSelector } from "react-redux"
-import { Clock, Database, Gauge, RefreshCw } from "lucide-react"
-import { pendingFramesOf, statusSeverity } from "@common/src/multimaster.ts"
+import { ArrowDownToLine, Clock, Database, Gauge, RefreshCw } from "lucide-react"
+import { statusSeverity } from "@common/src/multimaster.ts"
 import { SectionHeader } from "../ui/section-header"
 import { TabGroup } from "../ui/tab-group"
 import { Alert, AlertDescription } from "../ui/alert"
@@ -47,7 +47,7 @@ function Convergence({ view }: { view: MeshView }) {
             <Td><YesNo good value={node.ready} /></Td>
             <Td><YesNo good value={node.synced} /></Td>
             <Td className="tabular-nums">{node.peersConnected}/{node.peersConfigured}</Td>
-            <Td className="text-right tabular-nums">{fmtNumber(pendingFramesOf(node))}</Td>
+            <Td className="text-right tabular-nums">{fmtNumber(node.pendingFrames)}</Td>
             <Td className={`text-right tabular-nums ${node.convergence.divergedOrigins > 0 ? "text-destructive font-semibold" : ""}`}>
               {node.convergence.divergedOrigins}
             </Td>
@@ -109,7 +109,12 @@ function Origins({ report }: { report: ConnectionReport }) {
               <Td className="font-mono" ><span title={origin.id}>{shortOrigin(origin.id)}</span></Td>
               <Td className="font-mono">
                 {address ?? (
-                  <span className="text-muted-foreground">{stale ? "stale origin (old id after a restart?)" : "unknown"}</span>
+                  <span
+                    className="text-muted-foreground"
+                    title={stale ? `If the old node will not come back, remove the origin with MULTIMASTER FORGET ${origin.id}` : undefined}
+                  >
+                    {stale ? "stale origin (old id after a restart?)" : "unknown"}
+                  </span>
                 )}
               </Td>
               <Td><YesNo value={origin.direct} /></Td>
@@ -128,7 +133,7 @@ function Origins({ report }: { report: ConnectionReport }) {
 
 function NodePanels({ report }: { report: ConnectionReport }) {
   const { node, configs } = report
-  const { flow, clock, stateSize, frames } = node
+  const { flow, clock, stateSize, frames, received } = node
   const opsMax = Number(configs?.["multi-master-ops-max-entries"]) || undefined
   const warnIf = (n: number | undefined) => ((n ?? 0) > 0 ? "warning" as const : undefined)
   return (
@@ -155,6 +160,13 @@ function NodePanels({ report }: { report: ConnectionReport }) {
         <Field label="Hold requests from peers" value={fmtNumber(flow.requests)} />
         <Field label="Peers that ask to hold now" value={fmtNumber(flow.holdOrigins)} />
         <Field label="Peers that load" value={fmtNumber(flow.loadingPeers)} />
+        <Field
+          label="Stalled peers"
+          tone={warnIf(flow.stalledPeers)}
+          tooltip={"mm_flow_stalled_peers: peers that are stalled now (no sign on any link of this node for 2 s)."
+            + (flow.stalledIds ? ` Origin ids: ${flow.stalledIds}.` : "")}
+          value={fmtNumber(flow.stalledPeers)}
+        />
       </MmPanel>
       <MmPanel icon={<Clock className="text-primary" size={16} />} title="Clock">
         <Field
@@ -199,6 +211,47 @@ function NodePanels({ report }: { report: ConnectionReport }) {
         <Field label="Stream tag conflicts" tone={warnIf(frames.streamTagConflicts)} value={fmtNumber(frames.streamTagConflicts)} />
         <Field label="Type conflicts" value={fmtNumber(frames.typeConflicts)} />
       </MmPanel>
+      {received.streamFrames !== undefined && (
+        <MmPanel
+          aside={<span className="text-xs text-muted-foreground">counters since start</span>}
+          icon={<ArrowDownToLine className="text-primary" size={16} />}
+          title="Received frames and references"
+        >
+          <Field
+            label="On the primary link"
+            tooltip="mm_rx_stream_frames: frames received on the primary link."
+            value={fmtNumber(received.streamFrames)}
+          />
+          <Field
+            label="On forward links"
+            tooltip="mm_rx_peer_frames: frames with a payload received on forward links of peers."
+            value={fmtNumber(received.peerFrames)}
+          />
+          <Field label="Reference frames" tooltip="mm_rx_ref_frames: reference frames received." value={fmtNumber(received.refFrames)} />
+          <Field
+            label="Own frames back (dropped)"
+            tooltip="mm_rx_echo_frames: own frames that came back on the stream of the primary."
+            value={fmtNumber(received.echoFrames)}
+          />
+          <Field label="References sent" tooltip="mm_ref_sent: own writes sent as a reference frame." value={fmtNumber(received.refSent)} />
+          <Field
+            label="Reference waits"
+            tooltip="mm_ref_waits: reference frames that waited for the stream."
+            value={fmtNumber(received.refWaits)}
+          />
+          <Field
+            label="Reference fallbacks"
+            tooltip="mm_ref_fallbacks: links closed because the stream did not bring a frame."
+            value={fmtNumber(received.refFallbacks)}
+          />
+          <Field
+            label="Via references sent / links closed"
+            tooltip={"mm_ref_via_sent: own writes sent as a reference frame through a via node. "
+              + "mm_ref_via_drops: links closed because their via node stopped or is stalled."}
+            value={`${fmtNumber(received.refViaSent)} / ${fmtNumber(received.refViaDrops)}`}
+          />
+        </MmPanel>
+      )}
     </div>
   )
 }

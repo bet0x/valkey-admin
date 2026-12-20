@@ -8,7 +8,6 @@ import {
   meshAlerts,
   multimasterAlerts,
   nextTrend,
-  pendingFramesOf,
   type MultimasterNode,
   type MultimasterPayload,
   type MultimasterTrend
@@ -33,9 +32,11 @@ const alertSchema = z.object({
 const linkSchema = z.object({
   peer: z.string(),
   state: z.string(),
+  downSeconds: z.number().optional()
+    .describe("Seconds since the link stopped: 0 while it is up, -1 if it was never up. Absent on an older server"),
   primaryStream: z.boolean().describe("The link to the primary of the replication stream of the node; else a forward link"),
   applyLagMs: z.number().optional(),
-  pendingFrames: z.number().optional().describe("Frames sent that wait for an ACK. Absent on a plain replica"),
+  pendingFrames: z.number().describe("Frames sent that wait for an ACK"),
   pendingCap: z.number().optional().describe("rreplay-pending-max-entries of the node, when CONFIG GET answered"),
   clockOffsetUs: z.number().optional(),
   fullsyncRequired: z.boolean(),
@@ -144,7 +145,7 @@ export const toStatus = (reads: MultimasterPayload[]): Output => {
       synced: node.synced,
       peersConnected: node.peersConnected,
       peersConfigured: node.peersConfigured,
-      pendingFrames: pendingFramesOf(node),
+      pendingFrames: node.pendingFrames,
       digest: node.convergence.digest,
       divergedOrigins: node.convergence.divergedOrigins,
       flowHolding: node.flow.holding,
@@ -154,9 +155,10 @@ export const toStatus = (reads: MultimasterPayload[]): Output => {
       links: node.links.map((link) => ({
         peer: link.address,
         state: link.state,
+        ...(link.downSeconds !== undefined && { downSeconds: link.downSeconds }),
         primaryStream: link.primaryStream,
         applyLagMs: link.replayLagMs,
-        ...(!plainReplica && { pendingFrames: link.pendingFrames }),
+        pendingFrames: link.pendingFrames,
         ...(cap > 0 && { pendingCap: cap }),
         clockOffsetUs: link.clockOffsetUs,
         fullsyncRequired: link.fullsyncRequired,

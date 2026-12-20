@@ -64,17 +64,36 @@ export interface MultimasterLink {
   /** `up`, `down` or `disconnected`. */
   state: string
   up: boolean
-  /** `active=1` of the line. The server sets it on every connected link, so it does not name the primary stream. */
+  /**
+   * `active=1` of the line. A server that reports `offset_unit` sets it only
+   * on the line of the primary stream (also while that link is down). An
+   * older server sets it on every connected link.
+   */
   active: boolean
   /**
-   * The link to the primary of the replication stream of this node:
-   * `master_host` and `master_port` of INFO replication. The other links are
-   * forward links.
+   * The link to the primary of the replication stream of this node: `active=1`
+   * on a server that reports `offset_unit`, else `master_host` and
+   * `master_port` of INFO replication. The other links are forward links.
    */
   primaryStream: boolean
+  /** `offset` of the line, in `offsetUnit`. Do not compare offsets of two units. */
   offset?: number
-  /** Seconds since the last I/O on the link. */
+  /**
+   * `offset_unit`: `bytes` on the line of the primary stream (a replication
+   * offset), `clock` on the other lines (a replay id). Undefined on an older
+   * server: then the unit of `offset` is not known.
+   */
+  offsetUnit?: "bytes" | "clock"
+  /** Seconds since the last I/O on the link (since the last input while it is not up). -1: no input yet. */
   lastIoSeconds?: number
+  /** `down_seconds`: 0 while the link is up, seconds since it stopped, -1 if it was never up. Undefined on an older server. */
+  downSeconds?: number
+  /**
+   * The server counts each frame that the link gets in `replay_rx_frames`
+   * (a server that reports `offset_unit`). An older server counts only some
+   * frames there.
+   */
+  rxCountsAll: boolean
   /** Apply lag of the peer on this link, in ms (`replay_lag_ms`). */
   replayLagMs?: number
   /** Frames sent to the peer that wait for its ACK. */
@@ -236,6 +255,10 @@ export interface MultimasterNode {
     stalls?: number
     holdOrigins?: number
     loadingPeers?: number
+    /** `mm_flow_stalled_peers`: peers that are stalled now (no sign on any link of this node for 2 s). */
+    stalledPeers?: number
+    /** `mm_flow_stalled_ids`: the origin ids of those peers. */
+    stalledIds?: string
   }
   clock: {
     skewUs?: number
@@ -266,6 +289,19 @@ export interface MultimasterNode {
     streamTagConflicts?: number
     typeConflicts?: number
   }
+  /** The frames that the node gets, by path, and the frames sent as a reference (`MMREF`). Counters since start. */
+  received: {
+    streamFrames?: number
+    peerFrames?: number
+    refFrames?: number
+    refSent?: number
+    refWaits?: number
+    refFallbacks?: number
+    refViaSent?: number
+    refViaDrops?: number
+    /** Frames of this node that came back on the stream of its primary (dropped as copies). */
+    echoFrames?: number
+  }
   /** Cluster mode only. */
   cluster?: {
     peerClusters: MultimasterPeerCluster[]
@@ -279,12 +315,14 @@ export interface MultimasterNode {
 }
 
 /**
- * `mm_pending_frames` of a node, or undefined on a plain replica of a
- * multi-master node (`mm_status:disabled`): there the counter grows with the
- * load and has no ACK to clear it, so it does not mean frames that wait (val-specs T-243).
+ * The state of a link with the time since it stopped, from `down_seconds`:
+ * `down for 12 s`, `down (never up)`, or the state alone (a link that is up,
+ * or an older server without the field).
  */
-export const pendingFramesOf = (node: MultimasterNode): number | undefined =>
-  (node.kind === "replica" ? undefined : node.pendingFrames)
+export const linkStateText = (link: Pick<MultimasterLink, "state" | "up" | "downSeconds">): string => {
+  if (link.up || link.downSeconds === undefined || link.downSeconds === 0) return link.state
+  return link.downSeconds < 0 ? `${link.state} (never up)` : `${link.state} for ${link.downSeconds} s`
+}
 
 /** Fields of an INFO text, all sections in one map, as `parseInfo` does. */
 export const infoFields = (text: string): Record<string, string> => {
@@ -330,6 +368,7 @@ const toLink = ([index, value]: [number, string]): MultimasterLink => {
   const port = toNumber(f.port) ?? 0
   const rtt = toNumber(f.clock_rtt_us)
   const hasSample = rtt !== undefined && rtt >= 0
+  const offsetUnit = f.offset_unit === "bytes" || f.offset_unit === "clock" ? f.offset_unit : undefined
   return {
     index,
     host: f.host ?? "?",
@@ -340,7 +379,10 @@ const toLink = ([index, value]: [number, string]): MultimasterLink => {
     active: flag(f.active),
     primaryStream: false,
     offset: toNumber(f.offset),
+    ...(offsetUnit && { offsetUnit }),
     lastIoSeconds: toNumber(f.last_io_seconds_ago),
+    downSeconds: toNumber(f.down_seconds),
+    rxCountsAll: f.offset_unit !== undefined,
     replayLagMs: toNumber(f.replay_lag_ms),
     pendingFrames: toNumber(f.replay_pending_frames) ?? 0,
     backlog: toNumber(f.replay_backlog),
@@ -418,7 +460,7 @@ const toPeerCluster = ([index, value]: [number, string]): MultimasterPeerCluster
 
 const METRIC_FIELD = /^(mm_|mvcc_|rreplay_|upstream_runtime_|active_replica$|multi_master|connected_masters$|configured_upstreams$)/
 const LINE_FIELD = /^(mm_origin_\d+|mm_auto_mesh_\d+|mm_cluster_peer\d+|mm_cluster_merge)$/
-const HEX_FIELD = /(_digest|_members|_id|_token)$/
+const HEX_FIELD = /(_digest|_members|_id|_ids|_token)$/
 
 const numericMetrics = (fields: Record<string, string>): Record<string, number> => {
   const out: Record<string, number> = Object.create(null)
@@ -459,8 +501,10 @@ export const multimasterFromFields = (fields: Record<string, string>): Multimast
   const isCluster = fields.mm_cluster_peer_clusters !== undefined
   const primaryHost = fields.master_host
   const primaryPort = toNumber(fields.master_port)
-  const withStream = (link: MultimasterLink): MultimasterLink =>
-    ({ ...link, primaryStream: link.host === primaryHost && link.port === primaryPort })
+  const withStream = (link: MultimasterLink): MultimasterLink => ({
+    ...link,
+    primaryStream: link.offsetUnit !== undefined ? link.active : link.host === primaryHost && link.port === primaryPort,
+  })
   const primary: MultimasterPrimary | undefined = primaryHost !== undefined && primaryPort !== undefined
     ? {
       host: primaryHost,
@@ -526,6 +570,8 @@ export const multimasterFromFields = (fields: Record<string, string>): Multimast
       stalls: num("mm_flow_stalls"),
       holdOrigins: num("mm_flow_hold_origins"),
       loadingPeers: num("mm_flow_loading_peers"),
+      stalledPeers: num("mm_flow_stalled_peers"),
+      stalledIds: text(fields.mm_flow_stalled_ids),
     },
     clock: {
       skewUs: num("mm_clock_skew_us"),
@@ -555,6 +601,17 @@ export const multimasterFromFields = (fields: Record<string, string>): Multimast
       pendingDropped: num("upstream_runtime_replay_pending_dropped"),
       streamTagConflicts: num("mm_stream_tag_conflicts"),
       typeConflicts: num("mvcc_type_conflicts"),
+    },
+    received: {
+      streamFrames: num("mm_rx_stream_frames"),
+      peerFrames: num("mm_rx_peer_frames"),
+      refFrames: num("mm_rx_ref_frames"),
+      refSent: num("mm_ref_sent"),
+      refWaits: num("mm_ref_waits"),
+      refFallbacks: num("mm_ref_fallbacks"),
+      refViaSent: num("mm_ref_via_sent"),
+      refViaDrops: num("mm_ref_via_drops"),
+      echoFrames: num("mm_rx_echo_frames"),
     },
     ...(isCluster && {
       cluster: {
@@ -930,8 +987,8 @@ export const multimasterAlerts = (
       code: "link_down",
       severity: node.peersConnected === 0 && node.peersConfigured > 0 ? "critical" : "warning",
       message: node.kind === "replica"
-        ? `The link to the primary ${link.address} is ${link.state}.`
-        : `The link to ${link.address} is ${link.state}. The node keeps its writes for the peer (${link.pendingFrames} frames wait).`,
+        ? `The link to the primary ${link.address} is ${linkStateText(link)}.`
+        : `The link to ${link.address} is ${linkStateText(link)}. The node keeps its writes for the peer (${link.pendingFrames} frames wait).`,
       peer: link.address,
     })
   }
@@ -978,7 +1035,8 @@ export const multimasterAlerts = (
       add({
         code: "origin_stale",
         severity: "info",
-        message: `Stale origin ${shortId(origin.id)} (an old id after a restart?): no link names it and it has made no progress for ${origin.ageSeconds} s. GC by progress waits for it.`,
+        message: `Stale origin ${shortId(origin.id)} (an old id after a restart?): no link names it and it has made no progress for ${origin.ageSeconds} s. GC by progress waits for it. `
+          + `If the old node will not come back, remove the origin with MULTIMASTER FORGET ${origin.id}.`,
         peer: shortId(origin.id),
       })
       continue
@@ -1299,7 +1357,7 @@ export const digestAgreement = (allReports: MeshReport[]): DigestAgreement => {
   }
   return {
     groups: [...groups.entries()].map(([digest, addresses]) => ({ digest, addresses })),
-    comparable: reports.length > 1 && reports.every(({ node }) => node.synced && pendingFramesOf(node) === 0),
+    comparable: reports.length > 1 && reports.every(({ node }) => node.synced && node.pendingFrames === 0),
     agree: groups.size <= 1,
   }
 }
@@ -1359,7 +1417,7 @@ export type MultimasterHistoryMetric = (typeof MULTIMASTER_HISTORY_METRICS)[numb
 
 /** The history values of one node at one time, from its INFO. */
 export const multimasterHistoryValues = (node: MultimasterNode): Record<MultimasterHistoryMetric, number | undefined> => ({
-  pending_frames: pendingFramesOf(node),
+  pending_frames: node.pendingFrames,
   peers_connected: node.peersConnected,
   peers_configured: node.peersConfigured,
   links_down: node.links.filter((link) => !link.up).length,
