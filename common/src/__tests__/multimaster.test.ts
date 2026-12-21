@@ -13,6 +13,7 @@ import {
   hasNoRdbBase,
   infoFields,
   isMultimasterInfo,
+  isPeersUnsupportedError,
   MULTIMASTER_CONFIGS,
   meshAlerts,
   multimasterKindOf,
@@ -25,6 +26,7 @@ import {
   parseInfoList,
   linkStateText,
   parseMultimasterInfo,
+  peersReplyFields,
   statusSeverity,
   worstSeverity,
   type MeshReport,
@@ -495,6 +497,89 @@ describe("server fields of build 233ee52c9", () => {
     assert.strictEqual(replica.kind, "replica")
     assert.strictEqual(replica.pendingFrames, 0)
     assert.strictEqual(multimasterHistoryValues(replica).pending_frames, 0)
+  })
+})
+
+// Real replies of the compose demo on build 3fcfa42fa: INFO and MULTIMASTER PEERS of mm1 (RESP3 and RESP2, as the
+// GLIDE client gives them) and of its plain replica (PEERS gives an error there).
+describe("MULTIMASTER PEERS of build 3fcfa42fa", () => {
+  const peersJson = (name: string) => JSON.parse(readFileSync(path.join(fixturesDir, `${name}.json`), "utf8")) as unknown
+  const infoText = fixture("peers-mm1")
+  const resp3 = peersReplyFields(peersJson("peers-mm1.peers-resp3"))!
+  const resp2 = peersReplyFields(peersJson("peers-mm1.peers-resp2"))!
+  const fromInfo = parseMultimasterInfo(infoText)!
+  const fromPeers = parseMultimasterInfo(infoText, resp3)!
+
+  it("reads the typed reply in RESP3 and RESP2 to the same fields", () => {
+    assert.ok(resp3 && resp2)
+    assert.deepStrictEqual(resp2, resp3)
+    assert.strictEqual(resp3.links.length, 2)
+    assert.strictEqual(resp3.links[0].sync_in_progress, "0")
+    assert.deepStrictEqual(Object.keys(resp3.origins[0]), ["id", "direct", "clock", "cover", "age", "digest", "retiring"])
+  })
+
+  it("gives no fields for an error or another reply", () => {
+    assert.strictEqual(peersReplyFields(peersJson("peers-replica.peers")), undefined)
+    assert.strictEqual(peersReplyFields("OK"), undefined)
+    assert.strictEqual(peersReplyFields(null), undefined)
+    assert.strictEqual(peersReplyFields([{ key: "rreplay-pending-max-entries", value: "50000" }]), undefined)
+    assert.deepStrictEqual(peersReplyFields(new Map<string, unknown>([["links", []], ["origins", []]])), { links: [], origins: [] })
+  })
+
+  it("tells an older server from another error", () => {
+    assert.ok(isPeersUnsupportedError("ERR unknown subcommand 'PEERS'. Try MULTIMASTER HELP."))
+    assert.ok(isPeersUnsupportedError("ERR unknown command 'MULTIMASTER', with args beginning with: 'PEERS'"))
+    assert.ok(!isPeersUnsupportedError("ERR MULTIMASTER PEERS requires multi-master yes"))
+    assert.ok(!isPeersUnsupportedError("NOPERM User admin has no permissions to run the 'multimaster|peers' command"))
+  })
+
+  it("takes the links from the reply with the same values as the INFO lines, and sync_in_progress", () => {
+    assert.strictEqual(fromPeers.linkSource, "peers")
+    assert.strictEqual(fromInfo.linkSource, "info")
+    const strip = (link: (typeof fromPeers.links)[number]) => {
+      const rest: Partial<typeof link> = { ...link }
+      delete rest.syncInProgress
+      delete rest.lastIoSeconds
+      return rest
+    }
+    assert.deepStrictEqual(fromPeers.links.map(strip), fromInfo.links.map((l) => strip({ ...l, index: fromInfo.links.indexOf(l) })))
+    assert.deepStrictEqual(fromPeers.links.map((l) => [l.primaryStream, l.offsetUnit, l.syncInProgress]), [
+      [false, "clock", false], [true, "bytes", false],
+    ])
+    assert.ok(fromInfo.links.every((l) => l.syncInProgress === undefined))
+    assert.strictEqual(linkStateText({ state: "down", up: false, downSeconds: 3, syncInProgress: true }), "down for 3 s (loads a full sync)")
+  })
+
+  it("takes the origins from the reply and keeps the fields that only INFO has", () => {
+    assert.deepStrictEqual(fromPeers.origins.map((o) => [o.id.slice(0, 8), o.digest, o.epoch, o.gcSettled, o.retiring, o.heartbeat]), [
+      ["23f87324", "match", "match", true, false, true], ["bb2eeba8", "match", "match", true, false, true],
+    ])
+    assert.deepStrictEqual(fromInfo.origins.map((o) => [o.epoch, o.gcSettled, o.retiring, o.busy]), [
+      ["match", true, false, false], ["match", true, false, false],
+    ])
+    const older = node("healthy-7891").origins[0]
+    assert.strictEqual(older.epoch, undefined)
+    assert.strictEqual(older.gcSettled, undefined)
+  })
+
+  it("reads the new counters, and leaves them undefined on an older server", () => {
+    assert.deepStrictEqual(fromPeers.joins, { firstContactRequests: 0, firstContactMerges: 0, keptReplicaPsyncs: 0 })
+    assert.deepStrictEqual(Object.keys(fromPeers.streamSaved), ["echoFrames", "echoBytes", "loopFrames", "loopBytes"])
+    assert.ok(Object.values(fromPeers.streamSaved).every((n) => typeof n === "number"))
+    assert.strictEqual(fromPeers.stateSize.opsHeldKeys, 0)
+    assert.strictEqual(fromPeers.stateSize.opsHolds, 0)
+    assert.strictEqual(fromPeers.convergence.epochFlushes, 0)
+    assert.strictEqual(fromPeers.aofReplyBlocking, "off")
+    assert.strictEqual(fromPeers.aofOffloadedFlushes, 0)
+    const older = node("healthy-7891")
+    assert.deepStrictEqual(older.joins, { firstContactRequests: undefined, firstContactMerges: undefined, keptReplicaPsyncs: undefined })
+    assert.strictEqual(older.streamSaved.echoBytes, undefined)
+  })
+
+  it("reads the plain replica from INFO only", () => {
+    const replica = node("peers-replica")
+    assert.strictEqual(replica.kind, "replica")
+    assert.strictEqual(replica.linkSource, "info")
   })
 })
 

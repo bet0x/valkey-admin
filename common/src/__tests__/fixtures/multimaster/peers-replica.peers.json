@@ -1,0 +1,3 @@
+{
+ "error": "An error was signalled by the server: - ResponseError: MULTIMASTER PEERS requires multi-master yes"
+}

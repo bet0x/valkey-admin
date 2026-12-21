@@ -4,11 +4,15 @@ import {
   MULTIMASTER_CONFIG_READ,
   MULTIMASTER_INFO_SECTIONS,
   VALKEY,
-  parseMultimasterInfo,
+  infoFields,
+  isPeersUnsupportedError,
+  multimasterFromFields,
+  peersReplyFields,
   runIdOf,
   toNodeId,
   type MultimasterNodeReport,
-  type MultimasterPayload
+  type MultimasterPayload,
+  type MultimasterPeersFields
 } from "valkey-common"
 import { topologyOf } from "../cluster-records"
 import { collectorNodeIdOf, denialText, featureGate, targetOf } from "../user-collectors"
@@ -94,9 +98,62 @@ export const aliasesOf = async (
   return [...new Set(forms)].filter((form) => form !== own)
 }
 
+/** How long a client does not ask a node `MULTIMASTER PEERS` again after another error (ACL NOPERM, a timeout). */
+const PEERS_RETRY_MS = 60_000
+/** The most run ids of older servers that the server keeps. */
+const UNSUPPORTED_RUNS_MAX = 1024
+/** The `run_id` of each node run that has no `MULTIMASTER PEERS` (an older server). A restart gives a new run id. */
+const unsupportedRuns = new Set<string>()
+/**
+ * For each client (one Valkey user), the nodes (`run_id`, else `host:port`)
+ * that gave another error, until the epoch ms to ask again.
+ */
+let failedUntil = new WeakMap<Client, Map<string, number>>()
+
+/**
+ * The typed links and origins of a member with `multi-master yes`, from
+ * `MULTIMASTER PEERS`. `undefined` when the node does not give them: an
+ * older server ("unknown subcommand", remembered for the run of the node),
+ * or another error (remembered for this client for `PEERS_RETRY_MS`, so a
+ * denied command does not fill the ACL log). The caller then parses the
+ * INFO text lines.
+ */
+export const readPeers = async (
+  client: Client,
+  target: Target,
+  runId: string | undefined,
+  now: number = Date.now(),
+): Promise<MultimasterPeersFields | undefined> => {
+  if (runId && unsupportedRuns.has(runId)) return undefined
+  const key = runId ?? `${target.host}:${target.port}`
+  const failed = failedUntil.get(client)
+  if (now < (failed?.get(key) ?? 0)) return undefined
+  try {
+    const peers = peersReplyFields(await send(client, ["MULTIMASTER", "PEERS"], target.route))
+    failed?.delete(key)
+    return peers
+  } catch (error) {
+    if (runId && isPeersUnsupportedError(errorText(error))) {
+      if (unsupportedRuns.size >= UNSUPPORTED_RUNS_MAX) unsupportedRuns.delete(unsupportedRuns.values().next().value!)
+      unsupportedRuns.add(runId)
+    } else {
+      failedUntil.set(client, (failed ?? new Map()).set(key, now + PEERS_RETRY_MS))
+    }
+    return undefined
+  }
+}
+
+/** Forget the `MULTIMASTER PEERS` answers of all nodes (tests). */
+export const resetPeersCache = () => {
+  unsupportedRuns.clear()
+  failedUntil = new WeakMap()
+}
+
 /**
  * The multi-master state of one node: `INFO server replication multimaster
- * stats`, then, on a multi-master node or a read replica of one only,
+ * stats`, then `MULTIMASTER PEERS` on a member with `multi-master yes` (the
+ * links and origins as a typed reply; the INFO text lines on an older
+ * server), then, on a multi-master node or a read replica of one only,
  * `CONFIG GET` of the multi-master configs, of the persistence configs (for
  * the origin id hint) and of the announced address. A failed `CONFIG GET`
  * (an ACL that denies it) keeps the INFO data. `aliases` lists the other
@@ -113,7 +170,12 @@ export const readNode = async (client: Client, target: Target, resolve: Resolve 
   }
   const text = typeof info === "string" ? info : String(info ?? "")
   const runId = runIdOf(text)
-  const multimaster = parseMultimasterInfo(text)
+  const fields = infoFields(text)
+  let multimaster = multimasterFromFields(fields)
+  if (multimaster?.kind === "member" && multimaster.multiMaster) {
+    const peers = await readPeers(client, target, runId)
+    if (peers) multimaster = multimasterFromFields(fields, peers)
+  }
   if (!multimaster) return { ...base, multimaster: null, ...(runId && { runId }) }
   try {
     const all = configReplyToMap(await send(client, ["CONFIG", "GET", ...MULTIMASTER_CONFIG_READ, ...ANNOUNCE_CONFIGS], target.route))

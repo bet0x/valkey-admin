@@ -6,12 +6,15 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { ClosingError, ConnectionError, GlideClient, TimeoutError, GlideClusterClient } from "@valkey/valkey-glide"
 import { MULTIMASTER_CONFIG_READ, VALKEY } from "valkey-common"
-import { aliasesOf, configReplyToMap, multimasterHistoryRequested, multimasterRequested, readNode } from "../actions/multimaster"
+import {
+  aliasesOf, configReplyToMap, multimasterHistoryRequested, multimasterRequested, readNode, readPeers, resetPeersCache
+} from "../actions/multimaster"
 import { createOwnerState, type OwnerState } from "../owner"
 import { _resetClusterRecords, joinRecord, recordFor, type ClusterNodeMap } from "../cluster-records"
 
 const fixturesDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "../../../../common/src/__tests__/fixtures/multimaster")
 const fixture = (name: string) => readFileSync(path.join(fixturesDir, `${name}.info.txt`), "utf8")
+const peersFixture = (name: string) => JSON.parse(readFileSync(path.join(fixturesDir, `${name}.json`), "utf8")) as unknown
 
 const CONN = "127-0-0-1-7891-db0"
 
@@ -42,6 +45,7 @@ describe("multimasterRequested", () => {
   let owner: OwnerState
   beforeEach(() => {
     _resetClusterRecords()
+    resetPeersCache()
     owner = createOwnerState("password~default@127.0.0.1:7891")
   })
 
@@ -52,6 +56,7 @@ describe("multimasterRequested", () => {
     assert.strictEqual(message.type, VALKEY.MULTIMASTER.multimasterFulfilled)
     assert.deepStrictEqual(calls.map((c) => c.args), [
       ["INFO", "server", "replication", "multimaster", "stats"],
+      ["MULTIMASTER", "PEERS"],
       ["CONFIG", "GET", ...MULTIMASTER_CONFIG_READ, "replica-announce-ip", "replica-announce-port"],
     ])
     const [node] = message.payload.nodes
@@ -61,6 +66,55 @@ describe("multimasterRequested", () => {
     assert.strictEqual(node.multimaster.links.length, 2)
     assert.deepStrictEqual(node.configs, { "rreplay-pending-max-entries": "50000" })
     assert.strictEqual(typeof message.payload.fetchedAt, "number")
+  })
+
+  it("takes the links and origins of a new server from MULTIMASTER PEERS", async () => {
+    const { client } = fakeClient(GlideClient, (args) =>
+      (args[0] === "INFO" ? fixture("peers-mm1") : args[0] === "MULTIMASTER" ? peersFixture("peers-mm1.peers-resp3") : []))
+    const [{ payload: { nodes: [node] } }] = await run(owner, client)
+    assert.strictEqual(node.multimaster.linkSource, "peers")
+    assert.deepStrictEqual(node.multimaster.links.map((l: any) => [l.address, l.primaryStream, l.syncInProgress]), [
+      ["10.79.20.12:6379", false, false], ["10.79.20.13:6379", true, false],
+    ])
+    assert.strictEqual(node.multimaster.origins[0].gcSettled, true)
+  })
+
+  it("falls back to the INFO lines on an older server, and does not ask it again in the same run", async () => {
+    const { client, calls } = fakeClient(GlideClient, (args) =>
+      (args[0] === "INFO" ? fixture("peers-mm1") : args[0] === "MULTIMASTER"
+        ? new Error("ERR unknown subcommand 'PEERS'. Try MULTIMASTER HELP.") : []))
+    const [{ payload: { nodes: [first] } }] = await run(owner, client)
+    const [{ payload: { nodes: [second] } }] = await run(owner, client)
+    assert.strictEqual(first.multimaster.linkSource, "info")
+    assert.strictEqual(second.multimaster.links.length, 2)
+    assert.strictEqual(calls.filter((c) => c.args[0] === "MULTIMASTER").length, 1)
+  })
+
+  it("falls back to the INFO lines when the ACL denies MULTIMASTER PEERS, and asks again after a minute", async () => {
+    const { client } = fakeClient(GlideClient, (args) =>
+      (args[0] === "INFO" ? fixture("peers-mm1") : args[0] === "MULTIMASTER"
+        ? new Error("NOPERM User has no permissions to run the 'multimaster|peers' command") : []))
+    const target = { nodeId: "n", host: "127.0.0.1", port: 7921 }
+    const node = await readNode(client, target, async () => [])
+    assert.strictEqual(node.multimaster?.linkSource, "info")
+    assert.strictEqual(node.multimaster?.links.length, 2)
+    const runId = "6a1e0f9e0c3e1f1d"
+    assert.strictEqual(await readPeers(client, target, runId, 0), undefined)
+    const asked = (c: any) => c.customCommand.mock.calls.filter((call: any) => call.arguments[0][0] === "MULTIMASTER").length
+    const before = asked(client)
+    await readPeers(client, target, runId, 30_000)
+    assert.strictEqual(asked(client), before, "no new request within the minute")
+    await readPeers(client, target, runId, 60_001)
+    assert.strictEqual(asked(client), before + 1)
+    const other = fakeClient(GlideClient, () => peersFixture("peers-mm1.peers-resp3")).client
+    assert.ok(await readPeers(other, target, runId, 30_000), "another Valkey user still asks")
+  })
+
+  it("does not send MULTIMASTER PEERS to a plain replica of a member", async () => {
+    const { client, calls } = fakeClient(GlideClient, (args) => (args[0] === "INFO" ? fixture("peers-replica") : []))
+    const [{ payload: { nodes: [node] } }] = await run(owner, client)
+    assert.strictEqual(node.multimaster.kind, "replica")
+    assert.ok(!calls.some((c) => c.args[0] === "MULTIMASTER"))
   })
 
   it("answers multimaster null for a plain Valkey, with no CONFIG GET", async () => {

@@ -1,0 +1,348 @@
+[
+ {
+  "key": "links",
+  "value": [
+   [
+    {
+     "key": "host",
+     "value": "10.79.20.12"
+    },
+    {
+     "key": "port",
+     "value": 6379
+    },
+    {
+     "key": "state",
+     "value": "up"
+    },
+    {
+     "key": "active",
+     "value": 0
+    },
+    {
+     "key": "origin",
+     "value": "23f8732494e83c0af9dd548104f825a426058f6c"
+    },
+    {
+     "key": "offset",
+     "value": 1797817878923714
+    },
+    {
+     "key": "offset_unit",
+     "value": "clock"
+    },
+    {
+     "key": "last_io_seconds_ago",
+     "value": 0
+    },
+    {
+     "key": "down_seconds",
+     "value": 0
+    },
+    {
+     "key": "sync_in_progress",
+     "value": 0
+    },
+    {
+     "key": "replay_fullsync_required",
+     "value": 0
+    },
+    {
+     "key": "replay_fullsync_requests",
+     "value": 1
+    },
+    {
+     "key": "repair_pending",
+     "value": 0
+    },
+    {
+     "key": "replay_last_sent",
+     "value": 1797817878923714
+    },
+    {
+     "key": "replay_last_acked",
+     "value": 1797817878923714
+    },
+    {
+     "key": "replay_backlog",
+     "value": 0
+    },
+    {
+     "key": "replay_tx_frames",
+     "value": 1
+    },
+    {
+     "key": "replay_rx_frames",
+     "value": 1
+    },
+    {
+     "key": "replay_ack_frames",
+     "value": 1
+    },
+    {
+     "key": "replay_pending_frames",
+     "value": 0
+    },
+    {
+     "key": "replay_pending_dropped",
+     "value": 0
+    },
+    {
+     "key": "replay_lag_ms",
+     "value": 0
+    },
+    {
+     "key": "replicates_from_us",
+     "value": 1
+    },
+    {
+     "key": "links_to_us",
+     "value": 1
+    },
+    {
+     "key": "clock_offset_us",
+     "value": 40
+    },
+    {
+     "key": "clock_rtt_us",
+     "value": 149
+    },
+    {
+     "key": "mm_clock_sent",
+     "value": 237
+    },
+    {
+     "key": "mm_clock_unsupported",
+     "value": 0
+    },
+    {
+     "key": "mm_digest_unsupported",
+     "value": 0
+    },
+    {
+     "key": "mm_links_unsupported",
+     "value": 0
+    },
+    {
+     "key": "mm_boot_unsupported",
+     "value": 0
+    },
+    {
+     "key": "mm_cover_unsupported",
+     "value": 0
+    },
+    {
+     "key": "mm_hold_unsupported",
+     "value": 0
+    },
+    {
+     "key": "mm_epoch_unsupported",
+     "value": 0
+    }
+   ],
+   [
+    {
+     "key": "host",
+     "value": "10.79.20.13"
+    },
+    {
+     "key": "port",
+     "value": 6379
+    },
+    {
+     "key": "state",
+     "value": "up"
+    },
+    {
+     "key": "active",
+     "value": 1
+    },
+    {
+     "key": "origin",
+     "value": "bb2eeba8b79c58062824ab6eb621fb36722d3fa9"
+    },
+    {
+     "key": "offset",
+     "value": 93856
+    },
+    {
+     "key": "offset_unit",
+     "value": "bytes"
+    },
+    {
+     "key": "last_io_seconds_ago",
+     "value": 1
+    },
+    {
+     "key": "down_seconds",
+     "value": 0
+    },
+    {
+     "key": "sync_in_progress",
+     "value": 0
+    },
+    {
+     "key": "replay_fullsync_required",
+     "value": 0
+    },
+    {
+     "key": "replay_fullsync_requests",
+     "value": 1
+    },
+    {
+     "key": "repair_pending",
+     "value": 0
+    },
+    {
+     "key": "replay_last_sent",
+     "value": 1797817878923714
+    },
+    {
+     "key": "replay_last_acked",
+     "value": 1797817878923714
+    },
+    {
+     "key": "replay_backlog",
+     "value": 0
+    },
+    {
+     "key": "replay_tx_frames",
+     "value": 1
+    },
+    {
+     "key": "replay_rx_frames",
+     "value": 6
+    },
+    {
+     "key": "replay_ack_frames",
+     "value": 1
+    },
+    {
+     "key": "replay_pending_frames",
+     "value": 0
+    },
+    {
+     "key": "replay_pending_dropped",
+     "value": 0
+    },
+    {
+     "key": "replay_lag_ms",
+     "value": 0
+    },
+    {
+     "key": "replicates_from_us",
+     "value": 1
+    },
+    {
+     "key": "links_to_us",
+     "value": 1
+    },
+    {
+     "key": "clock_offset_us",
+     "value": 27
+    },
+    {
+     "key": "clock_rtt_us",
+     "value": 110
+    },
+    {
+     "key": "mm_clock_sent",
+     "value": 237
+    },
+    {
+     "key": "mm_clock_unsupported",
+     "value": 0
+    },
+    {
+     "key": "mm_digest_unsupported",
+     "value": 0
+    },
+    {
+     "key": "mm_links_unsupported",
+     "value": 0
+    },
+    {
+     "key": "mm_boot_unsupported",
+     "value": 0
+    },
+    {
+     "key": "mm_cover_unsupported",
+     "value": 0
+    },
+    {
+     "key": "mm_hold_unsupported",
+     "value": 0
+    },
+    {
+     "key": "mm_epoch_unsupported",
+     "value": 0
+    }
+   ]
+  ]
+ },
+ {
+  "key": "origins",
+  "value": [
+   [
+    {
+     "key": "id",
+     "value": "23f8732494e83c0af9dd548104f825a426058f6c"
+    },
+    {
+     "key": "direct",
+     "value": 1
+    },
+    {
+     "key": "clock",
+     "value": 1797818120726246
+    },
+    {
+     "key": "cover",
+     "value": 1797818120726246
+    },
+    {
+     "key": "age",
+     "value": 0
+    },
+    {
+     "key": "digest",
+     "value": "match"
+    },
+    {
+     "key": "retiring",
+     "value": 0
+    }
+   ],
+   [
+    {
+     "key": "id",
+     "value": "bb2eeba8b79c58062824ab6eb621fb36722d3fa9"
+    },
+    {
+     "key": "direct",
+     "value": 1
+    },
+    {
+     "key": "clock",
+     "value": 1797818119917825
+    },
+    {
+     "key": "cover",
+     "value": 1797818119917825
+    },
+    {
+     "key": "age",
+     "value": 1
+    },
+    {
+     "key": "digest",
+     "value": "match"
+    },
+    {
+     "key": "retiring",
+     "value": 0
+    }
+   ]
+  ]
+ }
+]

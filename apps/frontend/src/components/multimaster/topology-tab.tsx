@@ -62,6 +62,7 @@ export function TopologyTab({ view, ownKeys, memberErrors, onConnect }: Topology
   const rows = linkRows(view.memberReports, names)
   const large = view.members.length > GRAPH_MAX_MEMBERS
   const [showGraph, setShowGraph] = useState(!large)
+  const infoSources = view.memberReports.filter((r) => r.node.linkSource === "info").map((r) => r.address)
 
   const linksTable = (
     <div>
@@ -104,9 +105,10 @@ export function TopologyTab({ view, ownKeys, memberErrors, onConnect }: Topology
               <Td className="text-right tabular-nums">{fmtUsAsMs(link.clockRttUs)}</Td>
               <Td className="text-right tabular-nums">{fmtIoSeconds(link.lastIoSeconds)}</Td>
               <Td>
-                {link.fullsyncRequired || link.repairPending ? (
-                  <SeverityBadge severity="warning">{link.fullsyncRequired ? "fullsync required" : "repair pending"}</SeverityBadge>
-                ) : "—"}
+                {link.syncInProgress ? <SeverityBadge severity="warning">full sync loads</SeverityBadge>
+                  : link.fullsyncRequired || link.repairPending ? (
+                    <SeverityBadge severity="warning">{link.fullsyncRequired ? "fullsync required" : "repair pending"}</SeverityBadge>
+                  ) : "—"}
               </Td>
               <Td>
                 {link.unsupported.length > 0 ? (
@@ -117,6 +119,13 @@ export function TopologyTab({ view, ownKeys, memberErrors, onConnect }: Topology
           )
         })}
       </DataTable>
+      {rows.length > 0 && (
+        <p className="mt-1 text-xs text-muted-foreground" data-testid="link-source">
+          {infoSources.length === 0
+            ? "Source: MULTIMASTER PEERS of each node."
+            : `Source: MULTIMASTER PEERS, and the INFO multimaster lines of ${infoSources.join(", ")} (an older server, or the ACL denies the command).`}
+        </p>
+      )}
     </div>
   )
 

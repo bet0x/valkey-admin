@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import { useSelector } from "react-redux"
-import { ArrowDownToLine, Clock, Database, Gauge, RefreshCw } from "lucide-react"
+import { ArrowDownToLine, Clock, Database, Gauge, GitMerge, HardDrive, RefreshCw, Scissors } from "lucide-react"
 import { statusSeverity } from "@common/src/multimaster.ts"
 import { SectionHeader } from "../ui/section-header"
 import { TabGroup } from "../ui/tab-group"
@@ -10,7 +10,7 @@ import { LoadingState } from "../ui/loading-state"
 import AreaChartComponent from "../ui/area-chart"
 import { AlertList } from "./alert-list"
 import { DataTable, Field, Meter, MmPanel, SeverityBadge, StatusBadge, Td, Th, Tr, YesNo } from "./mm-ui"
-import { digestGroupsText, fmtMs, fmtNumber, fmtSeconds, fmtUsAsMs, isStaleOrigin, shortOrigin } from "./mm-model"
+import { digestGroupsText, fmtBytes, fmtMs, fmtNumber, fmtSeconds, fmtUsAsMs, isStaleOrigin, shortOrigin } from "./mm-model"
 import type { RootState } from "@/store"
 import { useAppDispatch } from "@/hooks/hooks"
 import { useCollectorAccess } from "@/hooks/useCollectorAccess"
@@ -79,6 +79,12 @@ function Convergence({ view }: { view: MeshView }) {
   )
 }
 
+const epochSeverity = (epoch: string) =>
+  (epoch === "match" ? "ok" as const : epoch === "diverged" ? "critical" as const : epoch === "differ" ? "warning" as const : "info" as const)
+
+const gcText = (origin: ConnectionReport["node"]["origins"][number]) =>
+  (origin.gcBusy ? "busy" : origin.gcSettled === undefined ? "idle" : origin.gcSettled ? "settled" : "not settled")
+
 function Origins({ report }: { report: ConnectionReport }) {
   const { node } = report
   const addressOf = (id: string) =>
@@ -90,14 +96,19 @@ function Origins({ report }: { report: ConnectionReport }) {
         head={<>
           <Th>Origin</Th><Th>Address</Th>
           <Th tooltip="The node gets the frames of this origin on a direct link.">Direct</Th>
-          <Th>Digest</Th><Th className="text-right">Gap</Th>
+          <Th>Digest</Th>
+          <Th tooltip="epoch=: the result of the epoch check with this origin (the digests of a closed epoch).">Epoch</Th>
+          <Th className="text-right">Gap</Th>
           <Th className="text-right" tooltip="Seconds since the progress of this origin last changed. 60 s or more: silent.">Age</Th>
-          <Th className="text-right">Waiting</Th><Th>GC busy</Th>
+          <Th className="text-right">Waiting</Th>
+          <Th tooltip={"busy: the GC of this node has tombstones to remove (gc_busy). settled: both GCs have no work and removed "
+            + "the same tombstones (gc_settled). not settled: the GCs removed different tombstones up to now."}
+          >GC</Th>
         </>}
         label="Origins"
       >
         {node.origins.length === 0 ? (
-          <Tr><Td className="text-center text-muted-foreground" colSpan={8}>No origin</Td></Tr>
+          <Tr><Td className="text-center text-muted-foreground" colSpan={9}>No origin</Td></Tr>
         ) : node.origins.map((origin) => {
           const address = addressOf(origin.id)
           const stale = isStaleOrigin(address, origin.ageSeconds)
@@ -106,7 +117,14 @@ function Origins({ report }: { report: ConnectionReport }) {
             : origin.digest === "differ" ? "warning" : "info"
           return (
             <Tr key={origin.id} severity={origin.digest === "diverged" ? "critical" : silent ? "warning" : undefined}>
-              <Td className="font-mono" ><span title={origin.id}>{shortOrigin(origin.id)}</span></Td>
+              <Td className="font-mono" >
+                <span title={origin.id}>{shortOrigin(origin.id)}</span>
+                {origin.retiring && (
+                  <span className="ml-1" title="retiring=1: a retired origin id. Its progress waits until this node has all its frames.">
+                    <SeverityBadge severity="info">retiring</SeverityBadge>
+                  </span>
+                )}
+              </Td>
               <Td className="font-mono">
                 {address ?? (
                   <span
@@ -119,10 +137,11 @@ function Origins({ report }: { report: ConnectionReport }) {
               </Td>
               <Td><YesNo value={origin.direct} /></Td>
               <Td><SeverityBadge severity={digestSeverity}>{origin.digest}</SeverityBadge></Td>
+              <Td>{origin.epoch === undefined ? "—" : <SeverityBadge severity={epochSeverity(origin.epoch)}>{origin.epoch}</SeverityBadge>}</Td>
               <Td className="text-right">{origin.gap ? "yes" : "no"}</Td>
               <Td className="text-right tabular-nums">{fmtSeconds(origin.ageSeconds)}{silent && " (silent)"}</Td>
               <Td className="text-right tabular-nums">{fmtNumber(origin.waiting)}</Td>
-              <Td><YesNo good={false} value={origin.gcBusy} /></Td>
+              <Td>{gcText(origin)}</Td>
             </Tr>
           )
         })}
@@ -133,7 +152,9 @@ function Origins({ report }: { report: ConnectionReport }) {
 
 function NodePanels({ report }: { report: ConnectionReport }) {
   const { node, configs } = report
-  const { flow, clock, stateSize, frames, received } = node
+  const { flow, clock, stateSize, frames, received, joins, streamSaved } = node
+  const savedBytes = streamSaved.echoBytes === undefined && streamSaved.loopBytes === undefined
+    ? undefined : (streamSaved.echoBytes ?? 0) + (streamSaved.loopBytes ?? 0)
   const opsMax = Number(configs?.["multi-master-ops-max-entries"]) || undefined
   const warnIf = (n: number | undefined) => ((n ?? 0) > 0 ? "warning" as const : undefined)
   return (
@@ -185,6 +206,14 @@ function NodePanels({ report }: { report: ConnectionReport }) {
         <Field label="Op log keys" value={fmtNumber(stateSize.opsKeys)} />
         <Field label="Folds / folded" value={`${fmtNumber(stateSize.opsFolds)} / ${fmtNumber(stateSize.opsFolded)}`} />
         <Field label="Lost" tone={warnIf(stateSize.opsLost)} value={fmtNumber(stateSize.opsLost)} />
+        {stateSize.opsHolds !== undefined && (
+          <Field
+            label="Held keys now / holds"
+            tooltip={"mm_ops_held_keys / mm_ops_holds: in a catch-up, late frames of a key with a long log wait on hold "
+              + "until they pay for one rewind."}
+            value={`${fmtNumber(stateSize.opsHeldKeys)} / ${fmtNumber(stateSize.opsHolds)}`}
+          />
+        )}
         <Field label="GC removed (op log)" value={fmtNumber(node.metrics.mm_ops_gc_removed)} />
         <Field label="Key clocks" value={fmtNumber(stateSize.keyClocks)} />
         <Field label="Element clocks" value={fmtNumber(stateSize.elementClocks)} />
@@ -211,6 +240,75 @@ function NodePanels({ report }: { report: ConnectionReport }) {
         <Field label="Stream tag conflicts" tone={warnIf(frames.streamTagConflicts)} value={fmtNumber(frames.streamTagConflicts)} />
         <Field label="Type conflicts" value={fmtNumber(frames.typeConflicts)} />
       </MmPanel>
+      {joins.firstContactRequests !== undefined && (
+        <MmPanel
+          aside={<span className="text-xs text-muted-foreground">counters since start</span>}
+          icon={<GitMerge className="text-primary" size={16} />}
+          title="Joins and epochs"
+        >
+          <Field
+            label="First-contact requests"
+            tooltip={"mm_first_contact_requests: this node asked a new upstream for a full sync with merge, "
+              + "so the upstream gets the writes of this node from before the link."}
+            value={fmtNumber(joins.firstContactRequests)}
+          />
+          <Field
+            label="First-contact merges"
+            tooltip={"mm_first_contact_merges: this node merged the data of a peer that asked for it "
+              + "(the first contact of a one-way link, or the lost frames of a one-way link)."}
+            value={fmtNumber(joins.firstContactMerges)}
+          />
+          <Field
+            label="Kept replica PSYNCs"
+            tooltip={"mm_kept_replica_psyncs: PSYNCs accepted from a primary that is also a replica of this node, "
+              + "after a full sync with merge (no new full sync)."}
+            value={fmtNumber(joins.keptReplicaPsyncs)}
+          />
+          <Field
+            label="Flushes in open epochs"
+            tooltip="mm_epoch_flushes: FLUSHDB or FLUSHALL that the open epochs took in. The epoch check stays valid."
+            value={fmtNumber(node.convergence.epochFlushes)}
+          />
+        </MmPanel>
+      )}
+      {savedBytes !== undefined && (
+        <MmPanel
+          aside={<span className="text-xs text-muted-foreground">counters since start</span>}
+          icon={<Scissors className="text-primary" size={16} />}
+          title="Stream bytes saved"
+        >
+          <Field
+            label="Total"
+            tooltip="mm_echo_skip_bytes + mm_loop_skip_bytes: bytes that the stream to the replicas left out."
+            value={fmtBytes(savedBytes)}
+          />
+          <Field
+            label="Own frames of a replica"
+            tooltip="mm_echo_skip_frames, mm_echo_skip_bytes: own frames of a replica that its stream left out (the replica has them)."
+            value={`${fmtNumber(streamSaved.echoFrames)} frames, ${fmtBytes(streamSaved.echoBytes)}`}
+          />
+          <Field
+            label="Frames from the stream of the replica"
+            tooltip={"mm_loop_skip_frames, mm_loop_skip_bytes: in a cycle of primaries, frames that came from the stream "
+              + "of the replica, left out (the replica processed them first)."}
+            value={`${fmtNumber(streamSaved.loopFrames)} frames, ${fmtBytes(streamSaved.loopBytes)}`}
+          />
+        </MmPanel>
+      )}
+      {node.aofOffloadedFlushes !== undefined && (
+        <MmPanel icon={<HardDrive className="text-primary" size={16} />} title="AOF">
+          <Field
+            label="Reply blocking"
+            tooltip="mm_aof_reply_blocking: on while replies wait until their AOF records are on disk (bio-aof-offload-enabled)."
+            value={node.aofReplyBlocking ?? "—"}
+          />
+          <Field
+            label="Offloaded flushes"
+            tooltip="mm_aof_offloaded_flushes: AOF writes of the BIO thread. Counter since start."
+            value={fmtNumber(node.aofOffloadedFlushes)}
+          />
+        </MmPanel>
+      )}
       {received.streamFrames !== undefined && (
         <MmPanel
           aside={<span className="text-xs text-muted-foreground">counters since start</span>}

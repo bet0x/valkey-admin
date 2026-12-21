@@ -1,3 +1,4 @@
+import { formatBytes } from "@common/src/bytes-conversion"
 import { buildConnectionId, normalizeEndpoint } from "@common/src/connection-id.ts"
 import {
   duplicateOrigins, type DigestAgreement, type MultimasterConfigSpec, type Mesh, type MeshEdge, type MeshMember,
@@ -94,6 +95,8 @@ export const replicaRate = (primary: ConnectionReport | undefined, replica: Mesh
 export const fmtMs = (n: number | undefined) => (n === undefined ? "—" : `${numberFormat.format(n)} ms`)
 /** µs as ms with 2 decimals. */
 export const fmtUsAsMs = (n: number | undefined) => (n === undefined ? "—" : `${(n / 1000).toFixed(2)} ms`)
+/** Bytes as `1.5 KB`, a dash when the server does not report the value. */
+export const fmtBytes = (n: number | undefined) => (n === undefined ? "—" : formatBytes(n))
 export const fmtSeconds = (n: number | undefined) => (n === undefined ? "—" : `${numberFormat.format(n)} s`)
 /** `last_io_seconds_ago` of a link: -1 means no input yet. */
 export const fmtIoSeconds = (n: number | undefined) => (n !== undefined && n < 0 ? "never" : fmtSeconds(n))

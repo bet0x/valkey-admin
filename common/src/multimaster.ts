@@ -13,6 +13,12 @@
  * `mm_status:disabled` that is not such a replica (a former replica, or a
  * node that loaded the RDB of a member) is treated as a plain Valkey.
  *
+ * A server that knows `MULTIMASTER PEERS` gives the links and the origins as
+ * a typed reply: `multimasterFromFields` then takes them from that reply (see
+ * `peersReplyFields`) and not from the `master_<n>` and `mm_origin_<n>` text
+ * lines. An older server answers "unknown subcommand": the text lines stay
+ * the source.
+ *
  * The server, the collector, the MCP server and the frontend read the state
  * only through this file, so they show the same fields and the same alerts.
  * This file has no Node import, so the frontend can use it.
@@ -88,6 +94,12 @@ export interface MultimasterLink {
   lastIoSeconds?: number
   /** `down_seconds`: 0 while the link is up, seconds since it stopped, -1 if it was never up. Undefined on an older server. */
   downSeconds?: number
+  /**
+   * `sync_in_progress` of `MULTIMASTER PEERS`: the stream link loads a full
+   * sync now (always false on a forward link). Undefined when the links come
+   * from the INFO text, which does not have it.
+   */
+  syncInProgress?: boolean
   /**
    * The server counts each frame that the link gets in `replay_rx_frames`
    * (a server that reports `offset_unit`). An older server counts only some
@@ -171,6 +183,19 @@ export interface MultimasterOrigin {
   clock?: number
   cover?: number
   gcBusy: boolean
+  /** `epoch=`: the result of the epoch check with this origin (`match`, `differ`, ...). Undefined on an older server. */
+  epoch?: string
+  /** `epoch_last=`: the last epoch compared with this origin. */
+  epochLast?: number
+  /** `busy=`: the origin merges or has a repair sync in its queue (no divergence is confirmed with it). */
+  busy?: boolean
+  /**
+   * `gc_settled=`: the GC of this node and of the origin have no work and
+   * removed the same tombstones. Undefined on an older server.
+   */
+  gcSettled?: boolean
+  /** `retiring=1`: a retired origin id whose progress waits until this node has all its frames. */
+  retiring: boolean
 }
 
 /** One member of the automatic mesh table: an `mm_auto_mesh_<n>` line. */
@@ -221,8 +246,17 @@ export interface MultimasterNode {
   autoMesh: boolean
   /** Each node gets the frames of each other node on a direct link: GC by progress runs. */
   meshClosed?: boolean
+  /** `mm_aof_reply_blocking`: `on` while replies wait for their AOF records on disk. */
   aofReplyBlocking?: string
+  /** `mm_aof_offloaded_flushes`: AOF writes of the BIO thread (reply blocking). */
+  aofOffloadedFlushes?: number
   ownerRole?: string
+  /**
+   * Where the links and the origins come from: `peers` (the typed reply of
+   * `MULTIMASTER PEERS`) or `info` (the `master_<n>` and `mm_origin_<n>` text
+   * lines, an older server or a read replica).
+   */
+  linkSource: "peers" | "info"
   links: MultimasterLink[]
   replicas: MultimasterReplica[]
   origins: MultimasterOrigin[]
@@ -237,6 +271,26 @@ export interface MultimasterNode {
     mergeInProgress: boolean
     repairQueue?: number
     restartRepair: boolean
+    /** `mm_epoch_flushes`: FLUSHDB/FLUSHALL that the open epochs took in without a new computation of the terms. */
+    epochFlushes?: number
+  }
+  /** How a node joins and repairs links. Counters since start. */
+  joins: {
+    /** `mm_first_contact_requests`: requests of this node to a new upstream for a full sync with merge (first contact). */
+    firstContactRequests?: number
+    /** `mm_first_contact_merges`: merges of the data of a peer that asked this node (first contact or lost frames of a one-way link). */
+    firstContactMerges?: number
+    /** `mm_kept_replica_psyncs`: PSYNCs of a primary that is also a replica of this node, accepted after a full sync with merge. */
+    keptReplicaPsyncs?: number
+  }
+  /** Bytes of the replication stream that the node did not send. Counters since start. */
+  streamSaved: {
+    /** `mm_echo_skip_frames` and `_bytes`: own frames of a replica left out of its stream. */
+    echoFrames?: number
+    echoBytes?: number
+    /** `mm_loop_skip_frames` and `_bytes`: frames that came from the stream of the replica (a cycle of primaries), left out. */
+    loopFrames?: number
+    loopBytes?: number
   }
   flow: {
     control: boolean
@@ -276,6 +330,10 @@ export interface MultimasterNode {
     opsFolds?: number
     opsFolded?: number
     opsLost?: number
+    /** `mm_ops_held_keys`: pending keys on hold now (late frames of a key with a long log, in a catch-up). */
+    opsHeldKeys?: number
+    /** `mm_ops_holds`: holds since start. */
+    opsHolds?: number
     listKeys?: number
     streamLastIds?: number
     dedupeEntries?: number
@@ -319,9 +377,10 @@ export interface MultimasterNode {
  * `down for 12 s`, `down (never up)`, or the state alone (a link that is up,
  * or an older server without the field).
  */
-export const linkStateText = (link: Pick<MultimasterLink, "state" | "up" | "downSeconds">): string => {
-  if (link.up || link.downSeconds === undefined || link.downSeconds === 0) return link.state
-  return link.downSeconds < 0 ? `${link.state} (never up)` : `${link.state} for ${link.downSeconds} s`
+export const linkStateText = (link: Pick<MultimasterLink, "state" | "up" | "downSeconds" | "syncInProgress">): string => {
+  const sync = link.syncInProgress ? " (loads a full sync)" : ""
+  if (link.up || link.downSeconds === undefined || link.downSeconds === 0) return `${link.state}${sync}`
+  return link.downSeconds < 0 ? `${link.state} (never up)${sync}` : `${link.state} for ${link.downSeconds} s${sync}`
 }
 
 /** Fields of an INFO text, all sections in one map, as `parseInfo` does. */
@@ -363,8 +422,7 @@ const indexedLines = (fields: Record<string, string>, pattern: RegExp): [number,
 
 const UNSUPPORTED = /^mm_(.+)_unsupported$/
 
-const toLink = ([index, value]: [number, string]): MultimasterLink => {
-  const f = parseInfoList(value)
+const linkOf = (index: number, f: Record<string, string>): MultimasterLink => {
   const port = toNumber(f.port) ?? 0
   const rtt = toNumber(f.clock_rtt_us)
   const hasSample = rtt !== undefined && rtt >= 0
@@ -382,6 +440,7 @@ const toLink = ([index, value]: [number, string]): MultimasterLink => {
     ...(offsetUnit && { offsetUnit }),
     lastIoSeconds: toNumber(f.last_io_seconds_ago),
     downSeconds: toNumber(f.down_seconds),
+    ...(f.sync_in_progress !== undefined && { syncInProgress: flag(f.sync_in_progress) }),
     rxCountsAll: f.offset_unit !== undefined,
     replayLagMs: toNumber(f.replay_lag_ms),
     pendingFrames: toNumber(f.replay_pending_frames) ?? 0,
@@ -405,6 +464,8 @@ const toLink = ([index, value]: [number, string]): MultimasterLink => {
   }
 }
 
+const toLink = ([index, value]: [number, string]): MultimasterLink => linkOf(index, parseInfoList(value))
+
 const toReplica = ([index, value]: [number, string]): MultimasterReplica => {
   const f = parseInfoList(value)
   const port = toNumber(f.port) ?? 0
@@ -422,22 +483,101 @@ const toReplica = ([index, value]: [number, string]): MultimasterReplica => {
 
 const DIGEST_STATES: ReadonlySet<string> = new Set(["match", "differ", "diverged"])
 
-const toOrigin = ([index, value]: [number, string]): MultimasterOrigin => {
-  const f = parseInfoList(value)
-  return {
-    index,
-    id: f.id ?? "?",
-    direct: flag(f.direct),
-    heartbeat: flag(f.heartbeat),
-    gap: flag(f.gap),
-    ageSeconds: toNumber(f.age),
-    digest: (f.digest && DIGEST_STATES.has(f.digest) ? f.digest : "unknown") as OriginDigestState,
-    waiting: toNumber(f.waiting),
-    clock: toNumber(f.clock),
-    cover: toNumber(f.cover),
-    gcBusy: flag(f.gc_busy),
-  }
+const originOf = (index: number, f: Record<string, string>): MultimasterOrigin => ({
+  index,
+  id: f.id ?? "?",
+  direct: flag(f.direct),
+  heartbeat: flag(f.heartbeat),
+  gap: flag(f.gap),
+  ageSeconds: toNumber(f.age),
+  digest: (f.digest && DIGEST_STATES.has(f.digest) ? f.digest : "unknown") as OriginDigestState,
+  waiting: toNumber(f.waiting),
+  clock: toNumber(f.clock),
+  cover: toNumber(f.cover),
+  gcBusy: flag(f.gc_busy),
+  epoch: text(f.epoch),
+  epochLast: toNumber(f.epoch_last),
+  busy: f.busy === undefined ? undefined : flag(f.busy),
+  gcSettled: f.gc_settled === undefined ? undefined : flag(f.gc_settled),
+  retiring: flag(f.retiring),
+})
+
+const toOrigin = ([index, value]: [number, string]): MultimasterOrigin => originOf(index, parseInfoList(value))
+
+/** The links and the origins of `MULTIMASTER PEERS`, each map as the `a=1,b=2` fields of its INFO line. */
+export interface MultimasterPeersFields {
+  links: Record<string, string>[]
+  origins: Record<string, string>[]
 }
+
+const scalarText = (value: unknown): string | undefined => {
+  if (typeof value === "string") return value
+  if (typeof value === "number" || typeof value === "bigint" || typeof value === "boolean") return String(value)
+  if (value instanceof Uint8Array) return new TextDecoder().decode(value)
+  return undefined
+}
+
+const isEntry = (e: unknown): e is { key: unknown; value: unknown } =>
+  e !== null && typeof e === "object" && !Array.isArray(e) && "key" in e && "value" in e
+
+/**
+ * A map of a reply as key/value pairs: a RESP3 map (a record, a `Map`, or
+ * `{ key, value }` rows as the GLIDE client gives it) or a RESP2 flat list of
+ * field/value pairs. `undefined` for any other value.
+ */
+const replyEntries = (reply: unknown): [string, unknown][] | undefined => {
+  if (reply instanceof Map) return [...reply].map(([k, v]) => [String(k), v])
+  if (Array.isArray(reply)) {
+    if (reply.length > 0 && reply.every(isEntry)) return reply.map(({ key, value }) => [scalarText(key) ?? String(key), value])
+    if (reply.length % 2 !== 0) return undefined
+    const out: [string, unknown][] = []
+    for (let i = 0; i < reply.length; i += 2) {
+      const key = scalarText(reply[i])
+      if (key === undefined) return undefined
+      out.push([key, reply[i + 1]])
+    }
+    return out
+  }
+  if (reply !== null && typeof reply === "object" && !(reply instanceof Uint8Array)) return Object.entries(reply)
+  return undefined
+}
+
+const replyFieldMap = (reply: unknown): Record<string, string> | undefined => {
+  const entries = replyEntries(reply)
+  if (!entries) return undefined
+  const out: Record<string, string> = Object.create(null)
+  for (const [key, value] of entries) {
+    const v = scalarText(value)
+    if (v !== undefined) out[key] = v
+  }
+  return out
+}
+
+const replyMapList = (reply: unknown): Record<string, string>[] | undefined => {
+  if (!Array.isArray(reply)) return undefined
+  const maps = reply.map(replyFieldMap)
+  return maps.every((m): m is Record<string, string> => m !== undefined) ? maps : undefined
+}
+
+/**
+ * The reply of `MULTIMASTER PEERS` (RESP3 or RESP2) as field maps.
+ * `undefined` when the reply does not have the `links` and `origins` lists.
+ */
+export const peersReplyFields = (reply: unknown): MultimasterPeersFields | undefined => {
+  const top = replyEntries(reply)
+  if (!top) return undefined
+  const value = (name: string) => top.find(([key]) => key === name)?.[1]
+  const links = replyMapList(value("links"))
+  const origins = replyMapList(value("origins"))
+  return links && origins ? { links, origins } : undefined
+}
+
+/**
+ * The error of `MULTIMASTER PEERS` on a server that does not have the
+ * command or the subcommand (an older server or a plain Valkey). Such a
+ * server keeps that answer until it restarts.
+ */
+export const isPeersUnsupportedError = (message: string): boolean => /unknown (sub)?command/i.test(message)
 
 const toMeshEntry = ([, value]: [number, string]): MultimasterMeshEntry => {
   const f = parseInfoList(value)
@@ -493,7 +633,10 @@ export const multimasterKindOf = (fields: Record<string, string>): MultimasterNo
  * for a node with `mm_status:disabled` that is not a replica of a member
  * (see `multimasterKindOf`).
  */
-export const multimasterFromFields = (fields: Record<string, string>): MultimasterNode | undefined => {
+export const multimasterFromFields = (
+  fields: Record<string, string>,
+  peers?: MultimasterPeersFields,
+): MultimasterNode | undefined => {
   const status = fields.mm_status
   const kind = multimasterKindOf(fields)
   if (status === undefined || kind === undefined) return undefined
@@ -539,10 +682,12 @@ export const multimasterFromFields = (fields: Record<string, string>): Multimast
     autoMesh: flag(fields.mm_auto_mesh),
     meshClosed: fields.mm_mesh_closed === undefined ? undefined : flag(fields.mm_mesh_closed),
     aofReplyBlocking: text(fields.mm_aof_reply_blocking),
+    aofOffloadedFlushes: num("mm_aof_offloaded_flushes"),
     ownerRole: text(fields.mm_owner_role),
-    links: indexedLines(fields, /^master_(\d+)$/).map(toLink).map(withStream),
+    linkSource: peers ? "peers" : "info",
+    links: (peers ? peers.links.map((f, i) => linkOf(i, f)) : indexedLines(fields, /^master_(\d+)$/).map(toLink)).map(withStream),
     replicas: indexedLines(fields, /^slave(\d+)$/).map(toReplica),
-    origins: indexedLines(fields, /^mm_origin_(\d+)$/).map(toOrigin),
+    origins: peers ? originsWithPeers(fields, peers) : indexedLines(fields, /^mm_origin_(\d+)$/).map(toOrigin),
     autoMeshEntries: indexedLines(fields, /^mm_auto_mesh_(\d+)$/).map(toMeshEntry),
     convergence: {
       digest: text(fields.mm_digest),
@@ -554,6 +699,18 @@ export const multimasterFromFields = (fields: Record<string, string>): Multimast
       mergeInProgress: flag(fields.mm_merge_in_progress),
       repairQueue: num("mm_repair_queue"),
       restartRepair: flag(fields.mm_restart_repair),
+      epochFlushes: num("mm_epoch_flushes"),
+    },
+    joins: {
+      firstContactRequests: num("mm_first_contact_requests"),
+      firstContactMerges: num("mm_first_contact_merges"),
+      keptReplicaPsyncs: num("mm_kept_replica_psyncs"),
+    },
+    streamSaved: {
+      echoFrames: num("mm_echo_skip_frames"),
+      echoBytes: num("mm_echo_skip_bytes"),
+      loopFrames: num("mm_loop_skip_frames"),
+      loopBytes: num("mm_loop_skip_bytes"),
     },
     flow: {
       control: flag(fields.mm_flow_control),
@@ -589,6 +746,8 @@ export const multimasterFromFields = (fields: Record<string, string>): Multimast
       opsFolds: num("mm_ops_folds"),
       opsFolded: num("mm_ops_folded"),
       opsLost: num("mm_ops_lost"),
+      opsHeldKeys: num("mm_ops_held_keys"),
+      opsHolds: num("mm_ops_holds"),
       listKeys: num("mm_list_keys"),
       streamLastIds: num("mm_stream_last_ids"),
       dedupeEntries: num("rreplay_dedupe_entries"),
@@ -625,8 +784,25 @@ export const multimasterFromFields = (fields: Record<string, string>): Multimast
   }
 }
 
-/** The multi-master state of a node from an INFO reply text. `undefined` for a plain Valkey. */
-export const parseMultimasterInfo = (info: string): MultimasterNode | undefined => multimasterFromFields(infoFields(info))
+/**
+ * The origins of `MULTIMASTER PEERS`, with the fields that only the INFO line
+ * of the same origin id has (`epoch`, `gc_settled`, `gap`, `heartbeat`,
+ * `waiting`, `gc_busy`, `busy`). The values of the reply win.
+ */
+const originsWithPeers = (fields: Record<string, string>, peers: MultimasterPeersFields): MultimasterOrigin[] => {
+  const lines = new Map(indexedLines(fields, /^mm_origin_(\d+)$/).map(([, value]) => {
+    const f = parseInfoList(value)
+    return [f.id, f] as const
+  }))
+  return peers.origins.map((f, i) => originOf(i, { ...lines.get(f.id), ...f }))
+}
+
+/**
+ * The multi-master state of a node from an INFO reply text, and the reply of
+ * `MULTIMASTER PEERS` when the server gave one. `undefined` for a plain Valkey.
+ */
+export const parseMultimasterInfo = (info: string, peers?: MultimasterPeersFields): MultimasterNode | undefined =>
+  multimasterFromFields(infoFields(info), peers)
 
 /** Whether INFO fields come from a member of a mesh or a plain replica of a member (see `multimasterKindOf`). */
 export const isMultimasterInfo = (fields: Record<string, string>): boolean => multimasterKindOf(fields) !== undefined

@@ -41,6 +41,8 @@ const linkSchema = z.object({
   clockOffsetUs: z.number().optional(),
   fullsyncRequired: z.boolean(),
   repairPending: z.boolean(),
+  syncInProgress: z.boolean().optional()
+    .describe("The stream link loads a full sync now (MULTIMASTER PEERS). Absent when the links come from the INFO text"),
   unsupported: z.array(z.string()),
 })
 
@@ -49,6 +51,10 @@ const originSchema = z.object({
   address: z.string().optional(),
   direct: z.boolean(),
   digest: z.string(),
+  epoch: z.string().optional().describe("epoch=: the result of the epoch check with this origin. Absent on an older server"),
+  gcSettled: z.boolean().optional()
+    .describe("gc_settled=: both GCs have no work and removed the same tombstones. Absent on an older server"),
+  retiring: z.boolean().describe("retiring=1: a retired origin id whose progress waits until the node has all its frames"),
   ageSeconds: z.number().optional(),
 })
 
@@ -80,6 +86,8 @@ const nodeSchema = z.object({
   flowLinkLagMs: z.number().optional(),
   clockSkewUs: z.number().optional(),
   opsEntries: z.number().optional(),
+  linkSource: z.enum(["peers", "info"]).optional()
+    .describe("peers: links and origins from MULTIMASTER PEERS; info: from the INFO multimaster lines (an older server or a read replica)"),
   links: z.array(linkSchema).optional(),
   origins: z.array(originSchema).optional(),
   configs: z.record(z.string(), z.string()).nullable().optional(),
@@ -152,6 +160,7 @@ export const toStatus = (reads: MultimasterPayload[]): Output => {
       flowLinkLagMs: node.flow.linkLagMs,
       clockSkewUs: node.clock.skewUs,
       opsEntries: node.stateSize.opsEntries,
+      linkSource: node.linkSource,
       links: node.links.map((link) => ({
         peer: link.address,
         state: link.state,
@@ -163,10 +172,18 @@ export const toStatus = (reads: MultimasterPayload[]): Output => {
         clockOffsetUs: link.clockOffsetUs,
         fullsyncRequired: link.fullsyncRequired,
         repairPending: link.repairPending,
+        ...(link.syncInProgress !== undefined && { syncInProgress: link.syncInProgress }),
         unsupported: link.unsupported,
       })),
       origins: node.origins.map((o) => ({
-        id: o.id, address: originAddressOf(node, o.id), direct: o.direct, digest: o.digest, ageSeconds: o.ageSeconds,
+        id: o.id,
+        address: originAddressOf(node, o.id),
+        direct: o.direct,
+        digest: o.digest,
+        ...(o.epoch !== undefined && { epoch: o.epoch }),
+        ...(o.gcSettled !== undefined && { gcSettled: o.gcSettled }),
+        retiring: o.retiring,
+        ageSeconds: o.ageSeconds,
       })),
       configs: report.configs ?? null,
       ...(report.configError && { configError: report.configError }),
